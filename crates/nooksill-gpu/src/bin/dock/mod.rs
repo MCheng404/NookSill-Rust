@@ -9,6 +9,7 @@
 // GUI subsystem: double clicking the exe must not open a console window.
 #![windows_subsystem = "windows"]
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use frame_slot::FrameSlot;
@@ -38,15 +39,17 @@ use nooksill_gpu::resmon_win::ResMonWindow;
 use nooksill_gpu::settings_win::{self, SettingsWindow};
 use nooksill_gpu::smoke::{SmokeFx, View as SmokeView};
 use nooksill_gpu::tool_win::ToolWindow;
+use nooksill_gpu::tray_win::{TrayCmd, TrayWindow};
 use nooksill_gpu::worker::{
-    DiskWriter, IconLoader, IconRequest, OpenJob, Opener, ScanInput, Scanner, Waker, WriteJob,
-    WM_APP_WAKE,
+    DiskWriter, IconLoader, IconRequest, OpenJob, Opener, ScanInput, Scanner, TrayList, TrayLoader,
+    Waker, WriteJob, WM_APP_WAKE,
 };
 use nooksill_platform::app_window;
 use nooksill_platform::appbar::{self, AppBar};
 use nooksill_platform::display;
 use nooksill_platform::launch;
 use nooksill_platform::occlusion;
+use nooksill_platform::preview::Placement;
 use nooksill_platform::shortcut;
 use nooksill_platform::single_instance::SingleInstance;
 use nooksill_platform::sysact;
@@ -62,13 +65,13 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop, RevokeDragDrop};
+use windows::Win32::System::SystemServices::MK_SHIFT;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE,
-    TRACKMOUSEEVENT, VK_SHIFT,
+    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -76,15 +79,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, GWLP_USERDATA, HWND_TOPMOST, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MSG,
-    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    SW_SHOWNA, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
-    WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNA, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--menu-hook-probe") {
+        // SAFETY: attaching to the parent console has no side effect when it
+        // fails, which is the double-click case.
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+        std::process::exit(menu_hook_probe());
+    }
     // A GUI subsystem process has no console, so a trace flag attaches to the
     // parent console to keep `eprintln!` visible. A double click has no parent
     // console and the failed attach is harmless.
@@ -111,6 +122,26 @@ fn main() {
     if let Err(e) = run() {
         fatal(&e.to_string());
     }
+}
+
+/// Headless safety report for the installed menu-hook DLL.
+fn menu_hook_probe() -> i32 {
+    let report = nooksill_gpu::menu_hook::probe();
+    let hash: String = report.sha256.iter().map(|b| format!("{b:02x}")).collect();
+    println!("path={}", report.path.display());
+    println!("ok={} reason={}", report.ok, report.reason);
+    println!(
+        "machine=0x{:04X} installed={}",
+        report.machine, report.installed
+    );
+    println!("sha256={hash}");
+    if let Some(info) = report.info {
+        println!(
+            "magic=0x{:08X} version={} caps=0x{:08X} reserved={}",
+            info.magic, info.version, info.caps, info.reserved
+        );
+    }
+    i32::from(!report.ok)
 }
 
 /// Last resort without a console: pop a window instead of exiting silently.
@@ -260,6 +291,8 @@ struct App {
     launchpad_hotkey: nooksill_platform::hotkey::GlobalHotkey,
     /// Combo and enabled flag last applied, so rebinding runs only on change.
     hotkey_applied: (nooksill_core::hotkey::Hotkey, bool),
+    /// The last rebind failed and the settings status line holds our message.
+    hotkey_conflict: bool,
     /// Must be on the heap: `wndproc` stores its address in `GWLP_USERDATA`,
     /// and the `Box` content does not move when `App` itself does.
     dock: Box<Dock>,
@@ -284,6 +317,21 @@ struct App {
     /// Window size, in physical pixels.
     size: (i32, i32),
     menu_slot: MenuSlot,
+    /// Hover preview host: live thumbnails or a window-title list.
+    preview_host: nooksill_platform::preview::PreviewHost,
+    /// Item index the preview timer is currently armed for.
+    preview_hot: Option<usize>,
+    /// Time (ms) the pointer first settled on `preview_hot`.
+    preview_since: Option<u64>,
+    /// Item whose preview popup is currently open.
+    preview_item: Option<usize>,
+    /// Time (ms) the pointer left both the icon and the popup.
+    preview_left_at: Option<u64>,
+    /// Start of the grow-from-icon animation.
+    preview_anim_at: Option<u64>,
+    /// Placement at animation start and end.
+    preview_from: Option<Placement>,
+    preview_to: Option<Placement>,
     /// Edit popup (rename, create). Modal like the menu, so it reuses the
     /// same slot type.
     edit_slot: EditSlot,
@@ -291,6 +339,10 @@ struct App {
     group_slot: Option<Pin<Box<GroupWindow>>>,
     /// Index of the group shown by the group panel within `raw`.
     group_index: Option<usize>,
+    /// Folder the cursor is dwelling on, and when it started.
+    folder_hover: Option<(usize, u64)>,
+    /// No hover-open before this time (ms), so closing a panel cannot reopen it.
+    folder_cooldown_ms: u64,
     /// Notes panel; preloaded unless `PreloadPanels` is off.
     note_slot: Option<Pin<Box<NoteWindow>>>,
     /// All notes; the source of truth, written back as a whole `[Notes]`.
@@ -326,10 +378,26 @@ struct App {
     /// Run state and occlusion detection, both need `EnumWindows` and share
     /// one thread.
     scanner: Scanner,
+    /// Window counts from the last scan, keyed by lowercase exe path.
+    window_counts: HashMap<String, usize>,
     /// When the system samples were last refreshed, for the resource monitor
     /// card.
     /// One background thread samples every resource the panel can show.
     sampler: nooksill_gpu::SysSampler,
+    /// System tray panel, opened from the tray card on the bar.
+    tray_slot: Option<Pin<Box<TrayWindow>>>,
+    /// Return-to-desktop state; remembers the windows it minimised.
+    desktop: nooksill_platform::sysact::DesktopToggle,
+    /// Foreground/menu hooks; dropping them unregisters.
+    overlay: Option<nooksill_platform::overlay::OverlayWatch>,
+    /// Window the Dock was lowered below, `None` while topmost.
+    overlay_below: Option<isize>,
+    /// In-flight tray enumeration; only one at a time.
+    tray_list: Option<TrayLoader>,
+    /// Last `Shell_NotifyIcon` cache sequence applied to the panel.
+    tray_seq: u64,
+    /// Earliest next cache refresh, used to coalesce registration bursts.
+    tray_auto_at: Option<Instant>,
     /// Resource monitor detail panel; preloaded unless `PreloadPanels` is off.
     resmon_slot: Option<Pin<Box<ResMonWindow>>>,
     /// Timer and todo panel; preloaded unless `PreloadPanels` is off.
@@ -379,6 +447,8 @@ struct App {
     fps_at: Instant,
     /// Ambient smoke around the bar.
     smoke: SmokeFx,
+    /// Material silhouette for the system-backdrop mode, rebuilt each frame.
+    clips: Vec<nooksill_gpu::present::Clip>,
     /// The DWM accent colour, read once at startup: it only changes when the
     /// user switches the theme, which sends `WM_SETTINGCHANGE`.
     accent: [f32; 3],
@@ -497,6 +567,7 @@ mod misc;
 mod panels_notes;
 mod panels_state;
 mod preload;
+mod preview;
 mod render;
 mod resmon;
 mod run_loop;
@@ -504,6 +575,7 @@ mod satellite;
 mod settings_cmd;
 mod sync;
 mod sys;
+mod tray_panel;
 mod update;
 mod wndproc;
 

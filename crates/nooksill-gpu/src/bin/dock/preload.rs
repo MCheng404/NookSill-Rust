@@ -16,7 +16,7 @@ impl App {
         let (dark, hotspot, order, state) = {
             let cfg = &self.dock.cfg;
             (
-                cfg.dock_is_dark(self.system_dark),
+                cfg.widget_is_dark(self.system_dark),
                 cfg.get_i32(Key::CC_HOTSPOT) != 0,
                 nooksill_core::control::parse_order(&cfg.cc_order),
                 self.tool_state.clone(),

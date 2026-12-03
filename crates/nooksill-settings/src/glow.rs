@@ -72,6 +72,38 @@ impl Field {
         out
     }
 
+    /// Move this field a fraction `t` of the way toward `next`.
+    ///
+    /// The field is a whole-image average, so one window opening behind the
+    /// panel moves it in a single step: measured on a dark surface at 80%
+    /// strength, a bright block covering 15% of the backdrop lifts the whole
+    /// surface 11 bytes and 60% lifts it 56. Snapping that reads as a flash,
+    /// while the blurred texture underneath only recomputes its dirty columns.
+    /// Easing turns the same change into the material adapting.
+    #[must_use]
+    pub fn ease(self, next: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let mut out = self;
+        for gy in 0..GRID {
+            for gx in 0..GRID {
+                out.luma[gy][gx] += (next.luma[gy][gx] - self.luma[gy][gx]) * t;
+            }
+        }
+        out
+    }
+
+    /// Fraction to cover in `dt` seconds for a time constant of `tau` seconds.
+    ///
+    /// Exponential so the result does not depend on the capture cadence: two
+    /// 25 ms steps and one 50 ms step land in the same place.
+    #[must_use]
+    pub fn ease_step(dt: f32, tau: f32) -> f32 {
+        if tau <= 0.0 || dt <= 0.0 {
+            return 1.0;
+        }
+        1.0 - (-dt / tau).exp()
+    }
+
     /// Bilinear lookup; grid nodes sit at 0, 1/3, 2/3, 1.
     #[must_use]
     pub fn at(self, u: f32, v: f32) -> f32 {
@@ -135,12 +167,18 @@ pub fn overlay(luma: f32, strength: f32) -> Color32 {
 }
 
 /// Paints one panel's soft-light overlay; zero strength draws nothing.
+///
+/// The field is anchored to the window, not to `rect`. Sampling it across the
+/// element made every card carry its own copy of the whole field, so scrolling
+/// slid the shading along with the content while the blurred backdrop stayed
+/// put -- the two layers of the same material moved differently.
 pub fn paint(ui: &egui::Ui, rect: Rect, radius: f32, field: Option<Field>, percent: i32) {
     if percent <= 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
     let field = field.unwrap_or_else(Field::ambient);
-    let mesh = mesh_rounded(rect, radius, field, percent as f32 / 100.0);
+    let anchor = ui.ctx().viewport_rect();
+    let mesh = mesh_rounded_anchored(rect, radius, field, percent as f32 / 100.0, anchor);
     ui.painter().add(egui::epaint::Shape::mesh(mesh));
 }
 
@@ -168,16 +206,45 @@ pub fn mesh(rect: Rect, field: Field, strength: f32) -> Mesh {
 /// antialiased corners and break the outline against the blurred desktop.
 #[must_use]
 pub fn mesh_rounded(rect: Rect, radius: f32, field: Field, strength: f32) -> Mesh {
+    mesh_rounded_anchored(rect, radius, field, strength, rect)
+}
+
+/// Same, but the field is looked up in `anchor` space while the geometry stays
+/// in `rect`. `anchor` is the window, so a card scrolled to a new position picks
+/// up the shading of that position instead of dragging its own along.
+#[must_use]
+pub fn mesh_rounded_anchored(
+    rect: Rect,
+    radius: f32,
+    field: Field,
+    strength: f32,
+    anchor: Rect,
+) -> Mesh {
     let mut out = Mesh::default();
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return out;
     }
+    let uv = |p: Pos2| -> (f32, f32) {
+        let u = if anchor.width() > 0.0 {
+            (p.x - anchor.left()) / anchor.width()
+        } else {
+            0.5
+        };
+        let v = if anchor.height() > 0.0 {
+            (p.y - anchor.top()) / anchor.height()
+        } else {
+            0.5
+        };
+        (u, v)
+    };
     let rim = outline(rect, radius);
     let n = rim.len();
-    out.vertices.push(vertex(rect, 0.5, 0.5, field, strength));
+    let centre = rect.center();
+    let (cu, cv) = uv(centre);
+    out.vertices
+        .push(tinted(centre, overlay(field.at(cu, cv), strength)));
     for p in rim {
-        let u = (p.x - rect.left()) / rect.width();
-        let v = (p.y - rect.top()) / rect.height();
+        let (u, v) = uv(p);
         out.vertices
             .push(tinted(p, overlay(field.at(u, v), strength)));
     }
@@ -248,6 +315,96 @@ fn outline(rect: Rect, radius: f32) -> Vec<Pos2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scrolling must move the content over a stationary material, not drag the
+    /// material along with it. The unanchored form is kept only for callers whose
+    /// rect *is* the window; this locks the difference so it cannot regress.
+    #[test]
+    fn the_field_stays_put_while_content_scrolls() {
+        let field = Field {
+            luma: [[0.10; GRID], [0.30; GRID], [0.60; GRID], [0.90; GRID]],
+        };
+        let anchor = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let top = Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(360.0, 120.0));
+        let low = Rect::from_min_size(egui::pos2(20.0, 240.0), egui::vec2(360.0, 120.0));
+        let a = mesh_rounded_anchored(top, 18.0, field, 0.8, anchor);
+        let b = mesh_rounded_anchored(low, 18.0, field, 0.8, anchor);
+        assert_ne!(
+            a.vertices[0].color, b.vertices[0].color,
+            "a card lower in the window must take the shading of that position"
+        );
+        let ua = mesh_rounded(top, 18.0, field, 0.8);
+        let ub = mesh_rounded(low, 18.0, field, 0.8);
+        assert_eq!(
+            ua.vertices[0].color, ub.vertices[0].color,
+            "the element-relative form is the one that travelled with the card"
+        );
+    }
+
+    /// Easing must interpolate, not overshoot: a field that rang past its target
+    /// would flash brighter than the desktop ever was.
+    #[test]
+    fn easing_stays_between_the_two_fields() {
+        let dark = Field {
+            luma: [[0.10; GRID]; GRID],
+        };
+        let bright = Field {
+            luma: [[0.90; GRID]; GRID],
+        };
+        for t in [0.0, 0.1, 0.25, 0.5, 0.9, 1.0] {
+            let e = dark.ease(bright, t);
+            for v in e.luma.iter().flatten() {
+                assert!(*v >= 0.10 - 1e-6 && *v <= 0.90 + 1e-6, "t={t} gave {v}");
+            }
+            let expect = 0.10 + (0.90 - 0.10) * t;
+            assert!((e.luma[0][0] - expect).abs() < 1e-5, "t={t}");
+        }
+        assert_eq!(dark.ease(bright, 0.0).luma, dark.luma);
+        assert_eq!(dark.ease(bright, 1.0).luma, bright.luma);
+    }
+
+    /// Two half-steps must land where one whole step does, or the adaptation
+    /// speed would change with the capture cadence.
+    #[test]
+    fn easing_is_independent_of_the_capture_cadence() {
+        let dark = Field {
+            luma: [[0.12; GRID]; GRID],
+        };
+        let bright = Field {
+            luma: [[0.75; GRID]; GRID],
+        };
+        let tau = 0.18;
+        let (d1, d2) = (0.025f32, 0.025f32);
+        let twice = dark
+            .ease(bright, Field::ease_step(d1, tau))
+            .ease(bright, Field::ease_step(d2, tau));
+        let once = dark.ease(bright, Field::ease_step(d1 + d2, tau));
+        for gy in 0..GRID {
+            for gx in 0..GRID {
+                assert!(
+                    (twice.luma[gy][gx] - once.luma[gy][gx]).abs() < 1e-5,
+                    "cadence changed the result at {gy},{gx}"
+                );
+            }
+        }
+    }
+
+    /// One capture at the default cadence must move only part of the way, which
+    /// is the whole point: a full move is the flash being fixed.
+    #[test]
+    fn one_capture_moves_only_part_of_the_way() {
+        let dark = Field {
+            luma: [[0.12; GRID]; GRID],
+        };
+        let bright = Field {
+            luma: [[0.75; GRID]; GRID],
+        };
+        let step = Field::ease_step(0.05, 0.18);
+        let moved = dark.ease(bright, step).luma[0][0];
+        let span = bright.luma[0][0] - dark.luma[0][0];
+        let covered = (moved - dark.luma[0][0]) / span;
+        assert!(covered > 0.0 && covered < 0.5, "covered {covered}");
+    }
 
     #[test]
     fn ambient_field_is_low_frequency_but_not_flat() {

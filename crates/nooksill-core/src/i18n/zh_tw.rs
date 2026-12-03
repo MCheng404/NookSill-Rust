@@ -1,56 +1,25 @@
-//! Traditional Chinese translations, deliberately partial.
+//! Traditional Chinese (Taiwan) translations.
 //!
-//! Entries absent from this table fall back to English by design; adding a
-//! translation here is the only step needed to cover another string.
+//! Generated from zh-CN with OpenCC `s2twp`, plus two Taiwan idioms:
+//! with two idiom overrides (window and screen-capture terms). Sorted by
+//! English key like every other table; no key falls back to English.
 
-pub const TEXT: &[(&str, &str)] = &[
-    ("About", "關於"),
-    ("Add", "新增"),
-    ("Add to Dock", "加入 Dock"),
-    ("All", "全部"),
-    ("Appearance", "外觀"),
-    ("Automatic", "自動"),
-    ("Automatic (recommended)", "自動 (建議)"),
-    ("Body", "內容"),
-    ("Cancel", "取消"),
-    ("Close", "關閉"),
-    ("Control Center", "控制中心"),
-    ("Data", "資料"),
-    ("Delete", "刪除"),
-    ("Dock Settings", "Dock 設定"),
-    ("Edit", "編輯"),
-    ("Enable", "啟用"),
-    ("Exit Dock", "結束 Dock"),
-    ("Folder", "資料夾"),
-    ("Follow system", "跟隨系統"),
-    ("General", "一般"),
-    ("Group", "群組"),
-    ("Hide Dock", "隱藏 Dock"),
-    ("Icons", "圖示"),
-    ("Items", "項目"),
-    ("Language", "語言"),
-    ("Launchpad", "啟動台"),
-    ("Left", "左"),
-    ("Name", "名稱"),
-    ("New", "新增"),
-    ("None", "無"),
-    ("NookSill Settings", "NookSill 設定"),
-    ("Normal", "正常"),
-    ("Notes", "備忘錄"),
-    ("Off", "關閉"),
-    ("Open", "開啟"),
-    ("Position", "位置"),
-    ("Recycle Bin", "回收桶"),
-    ("Rename…", "重新命名…"),
-    ("Reset", "重設"),
-    ("Right", "右"),
-    ("Save", "儲存"),
-    ("Search settings...", "搜尋設定…"),
-    ("Settings", "設定"),
-    ("Show Dock", "顯示 Dock"),
-    ("Size", "大小"),
-    ("System default", "跟隨系統"),
-    ("Title", "標題"),
-    ("Update", "更新"),
-    ("Version", "版本"),
-];
+mod first;
+mod second;
+
+/// Two sorted segments concatenated at compile time; the public table stays one slice.
+pub const TEXT: &[(&str, &str)] = &{
+    const N: usize = first::TEXT.len() + second::TEXT.len();
+    let mut rows = [("", ""); N];
+    let mut i = 0;
+    while i < first::TEXT.len() {
+        rows[i] = first::TEXT[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < second::TEXT.len() {
+        rows[i + j] = second::TEXT[j];
+        j += 1;
+    }
+    rows
+};

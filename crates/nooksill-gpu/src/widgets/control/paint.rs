@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// Off tiles use neutral ink; an accent hue alone is not a contrast cue.
+fn tile_foreground(on: bool, primary: Color32) -> Color32 {
+    if on {
+        Color32::WHITE
+    } else {
+        primary
+    }
+}
+
+/// Off labels use the same neutral ink as their glyph on frosted glass.
+fn tile_label_color(on: bool, primary: Color32) -> Color32 {
+    if on {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+    } else {
+        primary
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "argument group is the API boundary"
@@ -9,7 +27,7 @@ use super::*;
 pub(super) fn draw_panel(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     tiles: &[Tile],
     volume: u32,
     mute: bool,
@@ -26,15 +44,13 @@ pub(super) fn draw_panel(
     let painter = ui.painter().clone();
 
     // Shared panel style: base fill, overlay, hairline, three text tiers.
-    let style = PanelStyle::current(dark, frosted);
+    let style = PanelStyle::current(dark, backdrop.is_some());
     style.paint_frame(&painter, rect);
     let (tc, sub) = (style.ink(), style.ink_sub());
-    let accent = ui.visuals().selection.bg_fill;
+    let accent = crate::widgets::style::accent().unwrap_or(ui.visuals().selection.bg_fill);
     // Icon theme color, behind its own `UiAccentCcIcons` toggle; off means a
     // neutral foreground.
     let icon_color = icon_accent.unwrap_or(tc);
-    let tile_off = style.card();
-    let tile_off_hover = style.card_hover();
 
     // Title
     painter.text(
@@ -75,18 +91,21 @@ pub(super) fn draw_panel(
             _ => tile.label(),
         };
         let hovered = hover == Some(Hit::Tile(k));
-        let fill = if on {
-            accent
-        } else if hovered {
-            tile_off_hover
+        if on {
+            style.paint_glass_accent(&painter, r, f32::from(PanelStyle::R_CARD), backdrop, accent);
         } else {
-            tile_off
-        };
-        painter.rect_filled(r, CornerRadius::same(PanelStyle::R_CARD), fill);
+            style.paint_glass(
+                &painter,
+                r,
+                f32::from(PanelStyle::R_CARD),
+                backdrop,
+                hovered,
+            );
+        }
 
-        // Off state uses `icon_color` (neutral when the accent toggle is
-        // off); the on state keeps a white glyph on the accent fill.
-        let fg = if on { Color32::WHITE } else { icon_color };
+        // Off state uses the primary neutral ink; the accent is reserved for
+        // the active fill and cannot be relied on for text contrast.
+        let fg = tile_foreground(on, tc);
         let state = IconState {
             active: on,
             ..IconState::default()
@@ -97,16 +116,16 @@ pub(super) fn draw_panel(
             *tile,
             IconStyle::new(fg, accent, state),
         );
-        painter.text(
+        // Truncate instead of painting: a long SSID would run over the
+        // neighbouring tiles.
+        crate::text::draw_truncated(
+            &painter,
             egui::pos2(x + tw * 0.5, y + 52.0),
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(11.5),
-            if on {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 240)
-            } else {
-                sub
-            },
+            tw - 8.0,
+            11.5,
+            tile_label_color(on, tc),
         );
     }
 
@@ -223,4 +242,21 @@ fn paint_track(
         7.0,
         Color32::from_rgba_unmultiplied(255, 255, 255, 255),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn off_tile_foreground_is_neutral_ink() {
+        let ink = Color32::from_rgb(28, 28, 34);
+        assert_eq!(tile_foreground(false, ink), ink);
+        assert_eq!(tile_foreground(true, ink), Color32::WHITE);
+        assert_eq!(tile_label_color(false, ink), ink);
+        assert_eq!(
+            tile_label_color(true, ink),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+        );
+    }
 }

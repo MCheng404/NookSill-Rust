@@ -12,12 +12,14 @@
 //! only cells on the visible page are queued: fetching a hundred icons at once
 //! would stall the open animation for seconds.
 //!
-//! Known limit: IME composition is not wired, so only characters already
-//! committed reach `WM_CHAR`. Latin search works; CJK names cannot be typed.
+//! Search and rename both read text from `ime::Ime`: committed `WM_CHAR`
+//! characters plus the result of a `WM_IME_COMPOSITION`, so pinyin composition
+//! reaches the field without a native edit control in the window.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect as EguiRect, Stroke};
@@ -44,6 +46,13 @@ pub const CLASS_NAME: &str = "NookSillLaunchpad";
 
 /// Wake message from the icon thread, same convention as the Dock.
 const WM_APP_WAKE: u32 = WM_APP + 1;
+
+/// Whether `NOOKSILL_LP_TRACE` is set. Cached: it is a debug switch, and the
+/// pointer handlers read it on every click.
+fn lp_trace() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("NOOKSILL_LP_TRACE").is_ok())
+}
 
 /// Search box size (logical points).
 const SEARCH_W: f32 = 380.0;
@@ -80,6 +89,8 @@ enum MenuState {
     Color(usize, bool),
     /// Menu of one tag-bar group. The index is 0-based, not the 1-based label.
     Tag(usize),
+    /// Menu of the k-th item of the open folder: `(folder, item index)`.
+    FolderItem(usize, usize),
 }
 
 /// What a rename applies to.
@@ -100,6 +111,10 @@ enum RenameTarget {
 struct Overlay<'a> {
     /// Menu labels; empty = draw no menu.
     menu_items: &'a [String],
+    /// Keyboard-highlighted row, drawn in addition to mouse hover.
+    menu_sel: Option<usize>,
+    /// Index of the destructive entry, painted in the danger colour.
+    menu_danger: Option<usize>,
     /// Menu top-left (logical points).
     menu_at: (f32, f32),
     /// Keyboard-selected cell, index within the current page. `None` = never used.
@@ -110,6 +125,8 @@ struct Overlay<'a> {
     renaming: Option<RenameTarget>,
     /// Rename text buffer.
     rename_buf: &'a str,
+    /// Caret of the rename field, a byte offset on a char boundary.
+    rename_cur: usize,
 }
 
 /// Hit targets as `(target, logical rect)`, built while painting and read by
@@ -123,8 +140,6 @@ enum Hit {
     Cell(usize),
     /// k-th context-menu entry.
     MenuItem(usize),
-    /// The `+` button in the top-right corner.
-    Plus,
     /// k-th tab: 0 = all, 1..=tags.len() = a tag, the last one is `+`.
     Tab(usize),
     /// A-Z sort button in the top-left corner.
@@ -175,6 +190,8 @@ pub struct LaunchpadWindow {
     ime: Ime,
     /// Current context-menu state. `None` = closed.
     menu: Option<MenuState>,
+    /// Keyboard-highlighted menu row; mouse hover is tracked separately.
+    menu_sel: Option<usize>,
     /// Menu top-left (logical points).
     menu_at: (f32, f32),
     /// Keyboard-selected cell, index within the current page. `None` = never used.
@@ -185,6 +202,8 @@ pub struct LaunchpadWindow {
     renaming: Option<RenameTarget>,
     /// Rename text buffer.
     rename_buf: String,
+    /// Caret of the rename field: a byte offset, always on a char boundary.
+    rename_cur: usize,
     /// Commands waiting for the main loop.
     cmds: Vec<LaunchpadCmd>,
     visible: bool,

@@ -3,6 +3,9 @@
 use super::win::{client_pos, current_modifiers, trace};
 use super::*;
 
+use crate::input::{clipboard_action, ClipboardAction};
+use windows::Win32::UI::WindowsAndMessaging::{WM_COPY, WM_CUT, WM_PASTE};
+
 impl SettingsWindow {
     pub(super) fn on_message(
         &mut self,
@@ -77,8 +80,17 @@ impl SettingsWindow {
                 None
             }
             WM_KEYDOWN | WM_KEYUP => {
-                self.input.set_modifiers(current_modifiers());
+                let mods = current_modifiers();
+                self.input.set_modifiers(mods);
                 let vk = wparam.0 as u32;
+                // Clipboard shortcuts first: egui's `TextEdit` takes the
+                // selection from `Event::Copy` / `Event::Cut` / `Event::Paste`
+                // only, and a `WM_KEYDOWN` carries no text to paste. The key
+                // still reaches egui below, because Ctrl+A / Ctrl+Z / Ctrl+Y
+                // are read from `Event::Key`.
+                if let (WM_KEYDOWN, Some(action)) = (msg, clipboard_action(vk, mods)) {
+                    self.input.clipboard(action);
+                }
                 if let Some(key) = map_vk(vk) {
                     // Escape is not a close shortcut here: the UI uses it to
                     // step back a navigation level and dismiss popups.
@@ -86,6 +98,24 @@ impl SettingsWindow {
                 }
                 self.next_repaint = Some(Instant::now());
                 None
+            }
+            // A menu item or an accelerator asks for the clipboard directly.
+            // Windows sends these instead of the key sequence when the command
+            // comes from a menu, so both paths have to be wired.
+            WM_COPY => {
+                self.input.copy();
+                self.next_repaint = Some(Instant::now());
+                Some(LRESULT(0))
+            }
+            WM_CUT => {
+                self.input.cut();
+                self.next_repaint = Some(Instant::now());
+                Some(LRESULT(0))
+            }
+            WM_PASTE => {
+                self.input.clipboard(ClipboardAction::Paste);
+                self.next_repaint = Some(Instant::now());
+                Some(LRESULT(0))
             }
             // Text input. egui fields only accept `Event::Text`, so this
             // message is the only source of typed characters.

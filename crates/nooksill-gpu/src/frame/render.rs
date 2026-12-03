@@ -16,11 +16,13 @@ impl FrameRenderer {
         self.next_repaint.is_some_and(|at| at <= Instant::now())
     }
 
-    /// Whether a background layer is present. The panel uses this to pick an
-    /// opaque or a translucent tint.
+    /// Whether a blurred backdrop is behind the window, whether we captured it
+    /// or DWM supplies it. The panel uses this to pick an opaque or a
+    /// translucent tint; holding a texture of our own is a separate question,
+    /// answered by [`Self::has_frost`].
     #[must_use]
     pub const fn frost_on(&self) -> bool {
-        self.frost.is_some()
+        self.frost.is_some() || self.system_backdrop
     }
 
     /// Stop (or resume) painting the background layer across the whole window.
@@ -35,8 +37,27 @@ impl FrameRenderer {
     }
 
     /// Publish the captured desktop field behind the soft-light overlay.
+    ///
+    /// Eased rather than snapped: the field is a whole-image average, so a
+    /// window opening behind the panel would otherwise lift the entire surface
+    /// in one frame (measured +11 bytes at 15% backdrop coverage, +56 at 60%,
+    /// dark surface, 80% strength). The first sample is taken whole so opening
+    /// a panel is not delayed.
     pub fn set_frost_glow(&mut self, field: crate::frost::glow::Field) {
-        self.glow = Some(field);
+        /// Seconds to cover about two thirds of a step. Long enough that a
+        /// single capture cannot read as a flash, short enough that the
+        /// material still tracks the desktop.
+        const TAU: f32 = 0.18;
+        let now = std::time::Instant::now();
+        let eased = match (self.glow, self.glow_at) {
+            (Some(prev), Some(at)) => {
+                let dt = now.duration_since(at).as_secs_f32();
+                prev.ease(field, crate::frost::glow::Field::ease_step(dt, TAU))
+            }
+            _ => field,
+        };
+        self.glow = Some(eased);
+        self.glow_at = Some(now);
     }
 
     /// Latest field, so UI panels can repeat the soft-light operator on top
@@ -109,6 +130,13 @@ impl FrameRenderer {
     /// the pixels of the very same frame, which only the readback buffer can
     /// reproduce. Drawing the icons again through egui would be a second
     /// implementation and would drift.
+    /// Forward the material silhouette to the presenter (system-backdrop mode).
+    pub fn set_material_clip(&mut self, clips: &[crate::present::Clip]) {
+        if let Some(p) = self.presenter.as_mut() {
+            p.set_material_clip(clips);
+        }
+    }
+
     pub const fn set_reflection(&mut self, spec: Option<Reflection>) {
         self.reflection = spec;
     }
@@ -230,6 +258,18 @@ impl FrameRenderer {
             }
             build(ui);
         });
+
+        // Clipboard commands are the only way egui asks the integration to
+        // write; without this loop Ctrl+C copies into nowhere. Other commands
+        // are dropped on purpose: Windows has no PRIMARY selection, so honoring
+        // `TextSelectionSettled` would clobber the user's clipboard every time
+        // they drag over a label, and `CopyImage` / `OpenUrl` have no caller in
+        // this UI yet.
+        for command in &full.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::clipboard::set_text(text);
+            }
+        }
 
         // `SmokeFx::paint` produced a view inside `run_ui`; register it now,
         // before the render pass samples the texture. First frame has no id yet

@@ -2,7 +2,7 @@
 //!
 //! Built on the key table and the section prefix rules in `keys`.
 
-use super::keys::section_of_numeric;
+use super::sections::section_of_numeric;
 use super::*;
 
 impl Key {
@@ -196,6 +196,51 @@ impl Key {
         Key::UPD_MIRROR,
         Key::NET_PROXY,
         Key::GPU_ACCEL,
+        Key::RIM_STYLE,
+        Key::RIM_WIDTH,
+        Key::RIM_BEND,
+        Key::RIM_DARK,
+        // Hover name label: suffix, typography and bubble chrome.
+        Key::LABEL_STRIP_EXT,
+        Key::LABEL_FONT_SIZE,
+        Key::LABEL_CORNER,
+        Key::LABEL_PAD,
+        Key::LABEL_MAX_WIDTH,
+        Key::LABEL_OPACITY,
+        Key::PREVIEW_MODE,
+        Key::PREVIEW_DELAY,
+        // Frost implementation and the capture cadence it reads.
+        Key::FROST_MODE,
+        Key::FROST_CAPTURE_PCT,
+        Key::FROST_ACTIVE_MS,
+        Key::FROST_IDLE_MS,
+        Key::FROST_IDLE_MAX_MS,
+        Key::FROST_PROBE_MS,
+        Key::FROST_MIN_GAP_MS,
+        Key::FROST_FORCE_MS,
+        // Semantic colours, independent of the accent.
+        Key::UI_DANGER,
+        Key::UI_SUCCESS,
+        // Popup panel theme, independent of the bar.
+        Key::WIDGET_THEME,
+        Key::TRAY_APPS_LAYOUT,
+        Key::TRAY_LIST_ROWS,
+        Key::TRAY_LIST_OVERFLOW,
+        // Folder popup and v2.9.0 dock widgets.
+        Key::FOLDER_GRID,
+        Key::FOLDER_HOVER,
+        Key::GRID_OP,
+        Key::GRID_RAD,
+        Key::GRID_BLUR,
+        Key::W_FILL_D,
+        Key::W_FILL_L,
+        Key::W_OP_ON,
+        Key::W_OP,
+        Key::W_DOCK_GAP,
+        Key::DESK_W,
+        Key::IME_W,
+        Key::MENU_OP,
+        Key::MENU_BLUR,
     ];
 
     /// Every key that needs reading and writing: the row-order table first,
@@ -445,7 +490,9 @@ impl Key {
             Key::Padding => (2, 30),
             Key::Radius => (0, 40),
             Key::Opacity => (0, 100),
-            Key::Blur => (1, 14),
+            // The convolution clamps at `glass_backdrop::blur::MAX_BLUR_RADIUS`
+            // (12), so notches 13 and 14 used to move the slider and do nothing.
+            Key::Blur => (1, 12),
             Key::Margin => (0, 150),
             Key::PlateRadius => (0, 50),
             Key::FRAME_CAP => (0, 240),
@@ -454,9 +501,16 @@ impl Key {
             }
             Key::WIDGET_OPACITY => (0, 100),
             Key::WIDGET_RADIUS => (0, 40),
-            Key::WIDGET_BLUR => (0, 14),
+            Key::WIDGET_BLUR => (0, 12),
             Key::WIDGET_GAP => (0, 24),
             Key::PANEL_OPACITY | Key::PANEL_OVERLAY => (0, 100),
+            Key::FROST_CAPTURE_PCT => (10, 100),
+            Key::FROST_ACTIVE_MS => (16, 500),
+            Key::FROST_IDLE_MS => (50, 2000),
+            Key::FROST_IDLE_MAX_MS => (100, 5000),
+            Key::FROST_PROBE_MS => (5, 200),
+            Key::FROST_MIN_GAP_MS => (10, 500),
+            Key::FROST_FORCE_MS => (100, 3000),
             _ => return None,
         })
     }

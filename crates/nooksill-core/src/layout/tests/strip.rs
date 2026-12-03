@@ -3,7 +3,7 @@ use super::*;
 /// A hole in the strip resolves to `None` instead of panicking.
 #[test]
 fn sparse_widget_strip_does_not_panic() {
-    let mut items = [None; 7];
+    let mut items = [None; 9];
     items[0] = Some((WidgetKind::Clock, 100));
     items[1] = None; // hole
     items[2] = Some((WidgetKind::Resource, 90));
@@ -13,6 +13,7 @@ fn sparse_widget_strip_does_not_panic() {
         extra: 0.0,
         on_left: false,
         gap_extra: 6.0,
+        bar_gap: 14.0,
     };
 
     // i=0 returns before reading the hole.

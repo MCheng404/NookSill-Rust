@@ -58,6 +58,7 @@ fn describe(key: Key) -> &'static str {
         Key::PLATE_OPACITY => "底盘不透明度（%）",
         Key::BG_COLOR3 => "渐变中间色（可选）",
         Key::MENU_THEME => "右键菜单主题：0 浅 / 1 深 / 2 跟随",
+        Key::WIDGET_THEME => "**小组件面板**主题：0 浅 / 1 深 / 2 跟随 Dock 主题",
         Key::BORDER_COLOR => "边框颜色，`-1` = 跟随主题",
         Key::BORDER_WIDTH => "边框粗细（px）",
         Key::SEP_COLOR => "分割线颜色",

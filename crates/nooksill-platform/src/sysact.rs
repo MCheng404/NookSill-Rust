@@ -25,6 +25,132 @@ pub fn open_uri(target: &str) {
     }
 }
 
+/// Return-to-desktop toggle: minimise every app window, restore them next time.
+///
+/// The instance owns the remembered window list; dropping it loses the ability
+/// to restore, which only happens when the Dock exits while the desktop is
+/// showing (harmless: the user can click the taskbar).
+#[derive(Debug, Default)]
+pub struct DesktopToggle {
+    saved: Vec<windows::Win32::Foundation::HWND>,
+}
+
+impl DesktopToggle {
+    /// Shows the desktop; when it is already showing, restores the windows.
+    pub fn toggle(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SendMessageTimeoutW, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, WM_SYSCOMMAND,
+        };
+        if !self.saved.is_empty() {
+            let mut restored = 0;
+            for &h in self.saved.iter().rev() {
+                // SAFETY: window handles from our own enumeration; a stale
+                // handle fails the call, which is fine.
+                unsafe {
+                    if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(h)).as_bool()
+                        && windows::Win32::UI::WindowsAndMessaging::IsIconic(h).as_bool()
+                    {
+                        let _ = SendMessageTimeoutW(
+                            h,
+                            WM_SYSCOMMAND,
+                            windows::Win32::Foundation::WPARAM(SC_RESTORE as usize),
+                            windows::Win32::Foundation::LPARAM(0),
+                            SMTO_ABORTIFHUNG,
+                            300,
+                            None,
+                        );
+                        restored += 1;
+                    }
+                }
+            }
+            self.saved.clear();
+            if restored > 0 {
+                return;
+            }
+        }
+        self.saved = enumerate_app_windows();
+        for &h in &self.saved {
+            // SAFETY: same as above; minimising another app is allowed.
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    h,
+                    WM_SYSCOMMAND,
+                    windows::Win32::Foundation::WPARAM(SC_MINIMIZE as usize),
+                    windows::Win32::Foundation::LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    300,
+                    None,
+                );
+            }
+        }
+    }
+}
+
+/// Visible top-level app windows, front to back.
+fn enumerate_app_windows() -> Vec<windows::Win32::Foundation::HWND> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowLongW, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_APPWINDOW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        // SAFETY: queries only; the callback argument is our own vector.
+        unsafe {
+            let out = &mut *(lp.0 as *mut Vec<HWND>);
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return true.into();
+            }
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+                return true.into();
+            }
+            if ex & WS_EX_TOPMOST.0 != 0
+                && ex & WS_EX_LAYERED.0 != 0
+                && ex & WS_EX_NOACTIVATE.0 != 0
+            {
+                return true.into();
+            }
+            let mut pid = 0u32;
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() {
+                return true.into();
+            }
+            let mut cls = [0u16; 64];
+            let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(h, &mut cls);
+            let name = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
+            if matches!(name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                return true.into();
+            }
+            if nooksill_platform_is_cloaked(h) {
+                return true.into();
+            }
+            out.push(h);
+        }
+        true.into()
+    }
+    let mut out = Vec::new();
+    // SAFETY: the vector outlives the synchronous enumeration.
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM((&raw mut out) as isize));
+    }
+    out
+}
+
+fn nooksill_platform_is_cloaked(h: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let mut cloaked = 0i32;
+    // SAFETY: local output and its exact size.
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    ok.is_ok() && cloaked != 0
+}
+
 /// Open the Windows quick settings panel (Win+A).
 ///
 /// Wi-Fi, Bluetooth and hotspot have no stable public toggle API.

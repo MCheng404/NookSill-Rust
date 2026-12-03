@@ -10,6 +10,9 @@ impl App {
     ///
     /// A failed rebind rolls back inside `GlobalHotkey` and is logged once;
     /// marking it applied prevents retrying a taken combination every frame.
+    /// The failure is also reported in the settings status bar, and
+    /// `hotkey_conflict` remembers that the line is ours so a later success
+    /// clears that message only and leaves an unrelated one alone.
     fn sync_global_hotkey(&mut self) {
         let want = (self.dock.cfg.hotkey_combo, self.dock.cfg.hotkey);
         if want == self.hotkey_applied {
@@ -18,8 +21,27 @@ impl App {
         // Keep the Launchpad hotkey alive for the process lifetime; it is
         // registered once at boot and unregistered on Drop.
         let _ = &self.launchpad_hotkey;
-        self.global_hotkey.rebind(want.0, want.1);
+        let ok = self.global_hotkey.rebind(want.0, want.1);
         self.hotkey_applied = want;
+        // Read before the slot is borrowed mutably.
+        let was_conflict = self.hotkey_conflict;
+        if let Some(sw) = self.settings_slot.as_mut() {
+            if ok {
+                sw.state.hotkey_error = false;
+                sw.state.hotkey_conflict = false;
+                if was_conflict {
+                    sw.state.status.clear();
+                }
+            } else {
+                sw.state.hotkey_error = true;
+                sw.state.hotkey_conflict = true;
+                sw.state.status = nooksill_core::i18n::fmt(
+                    "Hotkey unavailable: {0}",
+                    &[want.0.display().as_str()],
+                );
+            }
+        }
+        self.hotkey_conflict = !ok;
     }
 
     /// Follow `[Settings] Monitor` and display changes without a restart.
@@ -83,6 +105,54 @@ impl App {
         true
     }
 
+    /// Steps the Dock below a desktop-partition panel or a foreign popup menu.
+    ///
+    /// Runs only when the foreground hook fired, so a steady desktop costs
+    /// nothing. `RaiseAbove` is read from config on every check; the list is
+    /// short and this path is rare.
+    fn step_overlay(&mut self) {
+        if !std::mem::take(&mut self.dock.overlay_check) && self.overlay_below.is_none() {
+            return;
+        }
+        // Keep the hooks alive for the process lifetime; the field exists so
+        // `Drop` can unregister them.
+        let _watch = self.overlay.as_ref();
+        let target = nooksill_platform::overlay::target(&self.dock.cfg.raise_above);
+        let below = target.map(|h| h.0 as isize);
+        if below == self.overlay_below {
+            return;
+        }
+        // SAFETY: the Dock owns its window; lowering it below another window
+        // does not move, resize or activate either one.
+        unsafe {
+            match target {
+                Some(h) => {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(h),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+                None => {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        self.overlay_below = below;
+    }
+
     /// Whether the painted background needs a blurred backdrop.
     ///
     /// `fill=2` is the documented meaning of `BgMode::Frost`; anything else is
@@ -121,7 +191,9 @@ impl App {
             // The radius is set separately: dragging the slider must not
             // restart the thread on every frame.
             let spec = FrostSpec {
-                radius: self.dock.cfg.get_i32(Key::Blur).clamp(1, 14) as u32,
+                radius: glass_backdrop::blur::clamp_radius(
+                    self.dock.cfg.get_i32(Key::Blur).max(0) as u32
+                ),
                 // The bar rounds each piece itself (`dock::chrome`), so the
                 // texture must stay square or the window corners would be cut.
                 corner_pt: 0.0,
@@ -136,7 +208,9 @@ impl App {
         }
         if live {
             self.frame.set_frost_spec(FrostSpec {
-                radius: self.dock.cfg.get_i32(Key::Blur).clamp(1, 14) as u32,
+                radius: glass_backdrop::blur::clamp_radius(
+                    self.dock.cfg.get_i32(Key::Blur).max(0) as u32
+                ),
                 corner_pt: 0.0,
             });
         }
@@ -184,6 +258,8 @@ impl App {
             // 2. Monitor and edge from settings: refresh the work rect, DPI and
             //    AppBar reservation before the layout runs.
             need_frame |= self.sync_monitor();
+            // 2.1 Stay below a desktop-partition panel or a foreign popup menu.
+            self.step_overlay();
             // 2.5 Relayout. Both conditions are required: `dirty` (mouse
             //     enter/leave/press changed input state, so `hot` must be
             //     recomputed) and `anim` (the zoom curve is still running).
@@ -200,8 +276,14 @@ impl App {
             if self.dock.take_sep_dirty() {
                 self.touch_cfg();
             }
+            // 4.6 Dragging the widget gap changed `WDockGap`; same debounce.
+            if self.dock.take_gap_dirty() {
+                self.touch_cfg();
+            }
             // 5. Clicks launch on a worker; `ShellExecuteW` no longer blocks.
             self.step_click();
+            // 5.5 Resting on a folder opens its popup after ~200 ms.
+            need_frame |= self.step_folder_hover();
             // 6. Context menu (modal).
             need_frame |= self.step_menu()?;
             // 6.5 Tray clicks (its menu is modal too).
@@ -215,9 +297,12 @@ impl App {
             //    `try_recv`, never blocking.
             need_frame |= self.step_icons();
             need_frame |= self.step_scan();
+            // 8.2 Hover preview: modal popup owns its own loop once open.
+            self.step_preview();
             // 8.5 Resource widget: per-second sampling and the detail panel.
             need_frame |= self.step_sysinfo();
             need_frame |= self.step_resmon()?;
+            need_frame |= self.step_tray_panel()?;
             self.sync_cover_target();
             // 9. Disk writes, sent when the debounce expires; the write runs on
             //    another thread and needs no frame.

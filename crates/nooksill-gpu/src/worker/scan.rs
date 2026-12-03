@@ -17,6 +17,8 @@ pub struct ScanInput {
 pub struct ScanOutput {
     /// Lowercased exe paths of running apps.
     pub running: Option<HashSet<String>>,
+    /// Number of top-level windows per exe; feeds the group count badge.
+    pub window_counts: Option<HashMap<String, usize>>,
     /// Whether the rect is covered by a normal window.
     pub covered: Option<bool>,
 }
@@ -96,9 +98,15 @@ pub(super) fn scan_thread(
                 // Keep the beat even when skipped, so re-enabling yields a
                 // result within one period without extra state.
             } else {
-                // `running_apps()` returns `HashMap<String, HWND>`; HWND is not
-                // `Send`, so convert to a set here.
-                out.running = Some(app_window::running_apps().into_keys().collect());
+                // Keep only Send data: the set of exes and their window counts.
+                let groups = app_window::running_windows();
+                out.window_counts = Some(
+                    groups
+                        .iter()
+                        .map(|(exe, windows)| (exe.clone(), windows.len()))
+                        .collect(),
+                );
+                out.running = Some(groups.into_keys().collect());
             }
         }
         if now >= next_cover {

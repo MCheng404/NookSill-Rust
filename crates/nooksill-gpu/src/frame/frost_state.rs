@@ -76,6 +76,14 @@ impl FrameRenderer {
     /// CPU mode takes a single frame instead: the live thread would re-capture
     /// and re-convolve a backdrop that is allowed to go stale (ADR-119).
     pub fn start_live_frost(&mut self, hwnd: HWND, spec: crate::frost::Spec, ppp: f32) {
+        // The system owns the blur in this mode, so there is nothing to capture
+        // and nothing to poll. The panel still has to know a blurred backdrop
+        // exists, or its base fill would go opaque and hide it.
+        if !crate::frost::mode().captures() {
+            self.use_system_backdrop(spec);
+            return;
+        }
+        self.system_backdrop = false;
         self.frost_spec = Some(spec);
         if crate::gpu::gpu_accel() {
             self.frost_hwnd = None;
@@ -86,6 +94,16 @@ impl FrameRenderer {
         }
     }
 
+    /// Record that DWM owns the blur: keep the intent, hold no texture, and
+    /// start neither a capture thread nor a one-shot capture.
+    pub fn use_system_backdrop(&mut self, spec: crate::frost::Spec) {
+        self.frost_spec = Some(spec);
+        self.system_backdrop = true;
+        self.live = None;
+        self.frost_hwnd = None;
+        self.frost = None;
+    }
+
     /// Changes the blur parameters without restarting the capture.
     ///
     /// A different radius rebuilds the convolution target on the next frame, so
@@ -94,7 +112,7 @@ impl FrameRenderer {
     pub fn set_frost_spec(&mut self, spec: crate::frost::Spec) {
         let changed = self.frost_spec != Some(spec);
         self.frost_spec = Some(spec);
-        if changed && !crate::gpu::gpu_accel() {
+        if changed && !crate::gpu::gpu_accel() && crate::frost::mode().captures() {
             if let Some(hwnd) = self.frost_hwnd {
                 spec.apply(self, hwnd, self.pixels_per_point);
             }
@@ -119,6 +137,7 @@ impl FrameRenderer {
         self.frost_spec = None;
         self.frost_size = None;
         self.frost_hwnd = None;
+        self.system_backdrop = false;
     }
 
     /// The current frost parameters.
@@ -136,7 +155,9 @@ impl FrameRenderer {
             return false;
         };
         // The glow follows the desktop at live-frame rate, not just on open.
-        self.glow = Some(crate::frost::glow::Field::sample(
+        // Through the setter so it is eased: a raw assignment here snapped the
+        // whole surface whenever the backdrop changed.
+        self.set_frost_glow(crate::frost::glow::Field::sample(
             &frame.bits[..],
             frame.w as usize,
             frame.h as usize,

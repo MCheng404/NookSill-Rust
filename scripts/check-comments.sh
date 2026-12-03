@@ -20,9 +20,14 @@ line_comments() {
 
 # awk only extracts text inside /* ... */; grep decides whether it is ASCII.
 # WGSL allows nested block comments (W3C WGSL 3.3); this repo does not use them.
+#
+# One awk process per file instead of `xargs`: on Windows the inherited
+# environment block plus a batched file list can exceed the CreateProcess
+# limit, and xargs then fails with "environment is too large for exec".
 block_comments() {
     find "$1" \( -name '*.rs' -o -name '*.wgsl' \) -type f -print0 \
-        | xargs -0 -r awk '
+        | while IFS= read -r -d '' f; do
+            awk '
             FNR == 1 { inblock = 0 }
             function emit(s) { print FILENAME ":" FNR ":" s }
             {
@@ -39,7 +44,8 @@ block_comments() {
                     if (e) { emit(substr(tail, 1, e - 1)); line = substr(tail, e + 2); s = index(line, "/*") }
                     else { emit(tail); inblock = 1; break }
                 }
-            }' \
+            }' "$f"
+        done \
         | grep -P "$NON_ASCII" || true
 }
 

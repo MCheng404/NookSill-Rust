@@ -73,6 +73,16 @@ impl Language {
         }
     }
 
+    /// Endonym adapted to the active UI language: the Simplified name uses
+    /// Traditional glyphs when the UI itself is Traditional.
+    #[must_use]
+    pub fn localized_name(self) -> &'static str {
+        match (language(), self) {
+            (Self::ZhTw, Self::ZhCn) => "簡體中文",
+            _ => self.name(),
+        }
+    }
+
     const fn table(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::En => &[],

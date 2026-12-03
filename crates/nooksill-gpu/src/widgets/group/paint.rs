@@ -9,7 +9,7 @@ use super::*;
 pub fn paint_preview(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     title: &str,
     kids: &[GroupKid],
     hover: Option<usize>,
@@ -18,95 +18,160 @@ pub fn paint_preview(
     let _ = paint(
         ui,
         dark,
-        frosted,
+        backdrop,
         title,
         kids,
         &empty,
         hover,
         None,
         &FanSpec::default(),
+        0.0,
+        false,
     );
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "样式、数据、悬停与释放状态集中在一处绘制，拆开要反复传 rect"
+    reason = "style, data, hover and release state belong to one painter"
 )]
 pub(super) fn paint(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     title: &str,
     kids: &[GroupKid],
     icons: &HashMap<usize, egui::TextureHandle>,
     hover: Option<usize>,
     released: Option<usize>,
     fan: &FanSpec,
+    scroll: f32,
+    folder: bool,
 ) -> (Vec<GroupAction>, bool) {
     let rect = ui.max_rect();
     // Shared panel style: base fill, overlay, hairline, three text tiers.
-    let style = PanelStyle::current(dark, frosted);
+    let radius = if fan.grid_radius > 0.0 {
+        fan.grid_radius.round().clamp(0.0, 40.0) as u8
+    } else {
+        PanelStyle::R_PANEL
+    };
+    let style = PanelStyle::current(dark, backdrop.is_some()).with_glass(fan.grid_opacity, radius);
     let (ink, faint, border) = (style.ink(), style.ink_sub(), style.border());
+    // The fallback glyph takes the themed accent, like every other glyph call;
+    // a hardcoded blue here ignored the user's colour.
+    let accent = crate::widgets::style::accent().unwrap_or(ui.visuals().selection.bg_fill);
     let painter = ui.painter();
     style.paint_base(painter, rect);
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(PanelStyle::R_PANEL),
-        style.overlay(),
-    );
+    painter.rect_filled(rect, CornerRadius::same(style.radius), style.overlay());
     painter.rect_stroke(
         rect,
-        CornerRadius::same(PanelStyle::R_PANEL),
+        CornerRadius::same(style.radius),
         Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
-    painter.text(
+    let bw = if folder { 132.0 } else { 84.0 };
+    crate::text::draw_truncated(
+        painter,
         egui::pos2(rect.left() + PAD, rect.top() + PAD + 2.0),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(15.0),
+        rect.width() - 2.0 * PAD - bw - 16.0,
+        15.0,
         ink,
     );
 
-    // "Dissolve group" in the header.
+    // "Dissolve group" in the header, or "Open in Explorer" for a folder.
+    let mut actions = Vec::new();
     let dissolve;
     {
-        let bw = 84.0;
+        let label = if folder {
+            nooksill_core::i18n::t("Open in Explorer")
+        } else {
+            nooksill_core::i18n::t("Dissolve group")
+        };
         let bh = 26.0;
         let br = EguiRect::from_min_size(
             egui::pos2(rect.right() - PAD - bw, rect.top() + PAD),
             egui::vec2(bw, bh),
         );
-        let resp = ui.interact(br, egui::Id::unique("group-dissolve"), egui::Sense::click());
-        painter.rect_filled(
-            br,
-            PanelStyle::pill(br.height()),
-            faint.linear_multiply(0.18),
-        );
+        let id = if folder {
+            "folder-open"
+        } else {
+            "group-dissolve"
+        };
+        let resp = ui.interact(br, egui::Id::unique(id), egui::Sense::click());
+        style.paint_glass(painter, br, br.height() * 0.5, backdrop, resp.hovered());
         painter.text(
             br.center(),
             Align2::CENTER_CENTER,
-            nooksill_core::i18n::t("Dissolve group"),
+            label,
             FontId::proportional(12.0),
             ink,
         );
-        dissolve = resp.clicked();
+        dissolve = if folder {
+            if resp.clicked() {
+                actions.push(GroupAction::OpenFolder);
+            }
+            false
+        } else {
+            resp.clicked()
+        };
     }
 
-    // Child grid.
-    let mut actions = Vec::new();
+    // Child grid. In grid mode the rows scroll, so everything below the
+    // header is clipped to the viewport; the header button stays above it.
+    let clip = (!fan.fan).then(|| {
+        EguiRect::from_min_max(
+            egui::pos2(rect.left() + PAD, rect.top() + HEADER_H),
+            egui::pos2(rect.right() - PAD, rect.bottom() - PAD),
+        )
+    });
+    let clipped = painter.with_clip_rect(clip.unwrap_or(rect));
+    let painter = if clip.is_some() { &clipped } else { painter };
     for (k, kid) in kids.iter().enumerate() {
-        let Some((cx, cy, cw, ch)) = cell_rect(k, kids.len(), fan) else {
+        let Some((cx, cy, cw, ch)) = cell_rect_at(k, kids.len(), fan, scroll) else {
             continue;
         };
         let cell = EguiRect::from_min_size(egui::pos2(cx, cy), egui::vec2(cw, ch));
         let hovered = hover == Some(k);
         if hovered {
-            painter.rect_filled(
-                cell,
-                CornerRadius::same(PanelStyle::R_CARD),
-                faint.linear_multiply(0.12),
+            style.paint_glass(painter, cell, f32::from(PanelStyle::R_CARD), backdrop, true);
+        }
+        // The last fan row is a round "open in Explorer" button.
+        if kid.role == KidRole::OpenFolder {
+            let d = ICON_S * 0.8;
+            let centre = cell.center();
+            let fill = if hovered {
+                accent
+            } else if dark {
+                egui::Color32::from_rgb(62, 64, 72)
+            } else {
+                egui::Color32::from_rgb(236, 237, 243)
+            };
+            painter.circle_filled(centre, d / 2.0, fill);
+            let c = if hovered { egui::Color32::WHITE } else { ink };
+            let u = d * 0.19;
+            painter.line_segment(
+                [
+                    egui::pos2(centre.x - u, centre.y + u),
+                    egui::pos2(centre.x + u, centre.y - u),
+                ],
+                Stroke::new((d * 0.075).max(1.5), c),
             );
+            painter.line_segment(
+                [
+                    egui::pos2(centre.x + u - d * 0.2, centre.y - u),
+                    egui::pos2(centre.x + u, centre.y - u),
+                ],
+                Stroke::new((d * 0.075).max(1.5), c),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(centre.x + u, centre.y - u),
+                    egui::pos2(centre.x + u, centre.y - u + d * 0.2),
+                ],
+                Stroke::new((d * 0.075).max(1.5), c),
+            );
+            continue;
         }
         // Icon.
         if let Some(tex) = icons.get(&k) {
@@ -130,7 +195,7 @@ pub(super) fn paint(
                 kid.kind,
                 crate::glyph::IconStyle::new(
                     Color32::WHITE,
-                    Color32::from_rgb(46, 123, 246),
+                    accent,
                     crate::glyph::IconState::default(),
                 ),
                 dark,
@@ -159,7 +224,7 @@ pub(super) fn paint(
             painter.circle_filled(
                 egui::pos2(cell.center().x, cell.bottom() + 30.0),
                 3.0,
-                Color32::from_rgb(80, 200, 120),
+                crate::widgets::style::success(),
             );
         }
         // The x in the top-right corner on hover removes the child.
@@ -168,7 +233,7 @@ pub(super) fn paint(
         // `hover == Some(k)`, and `hover` comes from `hit_at` using
         // `cell_rect`. Outside the cell the cursor would clear the hover,
         // the x would vanish, and it could never be clicked.
-        if hovered {
+        if hovered && !folder {
             let cr = EguiRect::from_min_size(
                 egui::pos2(cell.right() - 18.0, cell.top() + 2.0),
                 egui::vec2(16.0, 16.0),
@@ -220,12 +285,21 @@ pub(super) fn paint(
     // Released on the icon (not on a small button) means launch. The cell
     // hit at release is used so a click fires once.
     if let Some(k) = released {
-        let touched = actions.iter().any(|a| match a {
-            GroupAction::Launch(i) | GroupAction::Remove(i) | GroupAction::Move(i, _) => *i == k,
-            _ => false,
-        });
-        if !touched {
-            actions.push(GroupAction::Launch(k));
+        if kids
+            .get(k)
+            .is_some_and(|kid| kid.role == KidRole::OpenFolder)
+        {
+            actions.push(GroupAction::OpenFolder);
+        } else {
+            let touched = actions.iter().any(|a| match a {
+                GroupAction::Launch(i) | GroupAction::Remove(i) | GroupAction::Move(i, _) => {
+                    *i == k
+                }
+                _ => false,
+            });
+            if !touched {
+                actions.push(GroupAction::Launch(k));
+            }
         }
     }
 

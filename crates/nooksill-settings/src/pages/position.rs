@@ -80,15 +80,19 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 nooksill_core::i18n::t("Mode"),
                 MODE_OPTS,
             );
-            toggle(
-                ctx,
-                ui,
-                Key::Reserve,
-                nooksill_core::i18n::t("Keep clear of maximised windows"),
-                nooksill_core::i18n::t(
-                    "Only in Always visible mode; reserves desktop space like macOS",
-                ),
-            );
+            // Reserved desktop space only exists in Always visible mode; the
+            // key is ignored by auto-hide, so the row would be a dead switch.
+            if ctx.cfg.get_i32(Key::Mode) == 0 {
+                toggle(
+                    ctx,
+                    ui,
+                    Key::Reserve,
+                    nooksill_core::i18n::t("Keep clear of maximised windows"),
+                    nooksill_core::i18n::t(
+                        "Only in Always visible mode; reserves desktop space like macOS",
+                    ),
+                );
+            }
         },
     );
 }

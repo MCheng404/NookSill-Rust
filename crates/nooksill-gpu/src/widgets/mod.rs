@@ -11,6 +11,7 @@ pub mod notes;
 pub mod resource;
 pub mod style;
 pub mod timer;
+pub mod tray;
 
 /// Shared visual style for every popup panel.
 pub use style::PanelStyle;

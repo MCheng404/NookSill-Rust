@@ -14,13 +14,15 @@
 //! theme (`dirty_theme`).
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::glyph::{IconState, IconStyle};
 use crate::widgets::style::PanelStyle;
-use egui::{Align2, Color32, CornerRadius, FontId, Rect as EguiRect};
+use egui::{Align2, Color32, FontId, Rect as EguiRect};
 use nooksill_core::control::{self, Tile};
 use nooksill_platform::audio::{Audio, Battery};
+use nooksill_platform::radio::{self, Command, Latest};
 use nooksill_platform::sysact;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
@@ -70,11 +72,30 @@ fn tile_w() -> f32 {
 }
 
 /// Live system state behind the tiles; `None` means the probe failed.
+pub type Toggles = nooksill_platform::radio::Snapshot;
+
+/// Tracks in-flight radio probes without blocking the UI thread.
 #[derive(Clone, Debug, Default)]
-pub struct Toggles {
-    pub wifi: Option<nooksill_platform::radio::WifiState>,
-    pub bt_on: Option<bool>,
-    pub location_on: Option<bool>,
+struct RadioBridge {
+    seq: u64,
+    applied: u64,
+    latest: Latest,
+}
+
+impl RadioBridge {
+    fn request(&mut self, hwnd: HWND, command: Command) {
+        self.seq = self.seq.wrapping_add(1);
+        let _ = radio::submit(command, hwnd.0 as isize, self.seq, Arc::clone(&self.latest));
+    }
+
+    fn take(&mut self) -> Option<Toggles> {
+        let mut slot = self.latest.lock().ok()?;
+        let (seq, snapshot) = slot.take()?;
+        (seq >= self.applied).then(|| {
+            self.applied = seq;
+            snapshot
+        })
+    }
 }
 
 /// Where a click landed.
@@ -123,7 +144,9 @@ pub struct CcWindow {
     /// New tile order to hand to the main loop after a drag.
     pending_order: Option<Vec<Tile>>,
     /// WiFi / Bluetooth / location state, refreshed on open and after a toggle.
+    /// Probes run on a worker; the result arrives as `WM_APP_RADIO`.
     toggles: Toggles,
+    radio: RadioBridge,
     /// DDC/CI brightness; `None` when the panel exposes no brightness control.
     brightness: Option<nooksill_platform::brightness::Brightness>,
     /// Cached 0..100 level, painted even while a hardware write is throttled.
@@ -175,7 +198,7 @@ pub fn logical_size(tiles: usize) -> (f32, f32) {
 pub fn paint_preview(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     tiles: &[Tile],
     volume: u32,
     mute: bool,
@@ -186,7 +209,7 @@ pub fn paint_preview(
     paint::draw_panel(
         ui,
         dark,
-        frosted,
+        backdrop,
         tiles,
         volume,
         mute,
@@ -233,5 +256,28 @@ mod tests {
         let total = tw * 3.0 + TILE_GAP * 2.0;
         let expect = PANEL_W - 2.0 * PM - 24.0;
         assert!((total - expect).abs() < 0.01, "{total} vs {expect}");
+    }
+
+    /// A late reply must not roll back a newer snapshot.
+    #[test]
+    fn radio_bridge_ignores_stale_replies() {
+        let mut bridge = RadioBridge::default();
+        *bridge.latest.lock().unwrap() = Some((
+            2,
+            Toggles {
+                bt_on: Some(true),
+                ..Toggles::default()
+            },
+        ));
+        assert_eq!(bridge.take().unwrap().bt_on, Some(true));
+        *bridge.latest.lock().unwrap() = Some((
+            1,
+            Toggles {
+                bt_on: Some(false),
+                ..Toggles::default()
+            },
+        ));
+        assert!(bridge.take().is_none());
+        assert!(bridge.take().is_none());
     }
 }

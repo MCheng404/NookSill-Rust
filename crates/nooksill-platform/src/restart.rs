@@ -11,6 +11,8 @@
 
 use std::path::Path;
 
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
 /// Spawn the waiter and return. The caller still has to exit.
 pub fn after_exit() -> Result<(), std::io::Error> {
     let current = std::env::current_exe()?;
@@ -18,11 +20,34 @@ pub fn after_exit() -> Result<(), std::io::Error> {
     // overwrite each other's script.
     let script = std::env::temp_dir().join("nooksill-restart.cmd");
     std::fs::write(&script, script_body(&current))?;
+    spawn_hidden_script(&script)
+}
+
+/// Run a batch script with no console window at all.
+///
+/// Spawning `cmd` from a GUI process makes Windows allocate a *visible* console
+/// for it, and `start "" /min script.cmd` allocates a second, minimized one that
+/// stays behind as an empty window after the relaunch. `/min` only ever affected
+/// the started window, never the outer `cmd`. Running the script directly under
+/// `CREATE_NO_WINDOW` leaves exactly one invisible console, which ends with the
+/// script.
+pub(crate) fn spawn_hidden_script(script: &Path) -> Result<(), std::io::Error> {
+    use std::os::windows::process::CommandExt;
+    let (args, flags) = hidden_cmd(script);
     std::process::Command::new("cmd")
-        .args(["/C", "start", "", "/min"])
-        .arg(&script)
+        .args(args)
+        .creation_flags(flags)
         .spawn()?;
     Ok(())
+}
+
+/// Arguments and creation flags for that run. Pure so the no-window contract can
+/// be asserted without spawning anything.
+pub(crate) fn hidden_cmd(script: &Path) -> (Vec<std::ffi::OsString>, u32) {
+    (
+        vec!["/C".into(), script.as_os_str().to_os_string()],
+        CREATE_NO_WINDOW.0,
+    )
 }
 
 /// Pure so the wait loop can be asserted without spawning `cmd`.
@@ -47,8 +72,31 @@ pub(crate) fn script_body(current: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::script_body;
+    use super::{hidden_cmd, script_body};
     use std::path::Path;
+
+    /// Both reported symptoms live here: a visible console flashing on restart,
+    /// and an empty minimized console left behind afterwards. `start` is what
+    /// created the second console, and the missing flag is what showed the first.
+    #[test]
+    fn the_script_runs_without_any_console_window() {
+        let (args, flags) = hidden_cmd(Path::new(r"C:\Temp\nooksill-restart.cmd"));
+        assert_eq!(args.len(), 2, "only /C and the script path");
+        assert_eq!(args[0], std::ffi::OsString::from("/C"));
+        assert_eq!(
+            args[1],
+            std::ffi::OsString::from(r"C:\Temp\nooksill-restart.cmd")
+        );
+        assert!(
+            !args.iter().any(|a| a == "start" || a == "/min"),
+            "start would allocate a second console that outlives the relaunch"
+        );
+        assert_ne!(
+            flags & windows::Win32::System::Threading::CREATE_NO_WINDOW.0,
+            0,
+            "cmd spawned from a GUI process otherwise gets a visible console"
+        );
+    }
 
     /// The relaunch must come after the wait loop, or the new instance hits the
     /// mutex still held by the old one and only raises its window.

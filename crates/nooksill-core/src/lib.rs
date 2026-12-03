@@ -11,20 +11,25 @@ pub mod clock;
 pub mod color;
 pub mod config;
 pub mod control;
+pub mod folder;
 pub mod group;
 pub mod hotkey;
 pub mod i18n;
 pub mod icon;
 pub mod ini;
 pub mod item;
+pub mod label;
 pub mod launchpad;
 pub mod layout;
+pub mod multiwindow;
 pub mod note;
 pub mod resource;
 pub mod running;
 pub mod smoke;
 pub mod store;
+pub mod theme;
 pub mod tool;
+pub mod tray_cache;
 pub mod units;
 
 /// Process-wide name.

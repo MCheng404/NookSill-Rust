@@ -39,6 +39,8 @@ desktop.ini
 # 打包产物（scripts/package.sh）与设计稿：非源码内容保存在本机私有目录
 # D:\work\MiniDock-private\，不进公开仓库。
 /dist/
+/installer/bin/
+/installer/dist/
 /docs/
 /_c.bmp
 *.bmp
@@ -46,6 +48,11 @@ desktop.ini
 # 临时验证产物
 /scratch/
 *.log
+
+# 根目录遗留的可执行文件与误落文件
+/NookSill.exe
+/nooksill-menu-hook-*.dll
+/none
 
 # 协作工具的工作区数据（会话记忆、缓存）。与 .idea/ 同类：
 # 只对当前机器有意义，进了版本库只会制造无意义的 diff。

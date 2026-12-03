@@ -24,7 +24,7 @@ pub(super) fn row_at(x: f32, y: f32, total: usize, page: usize) -> Option<usize>
 pub(super) fn paint(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     notes: &[Note],
     page: usize,
     pages: usize,
@@ -32,8 +32,8 @@ pub(super) fn paint(
 ) -> Option<NoteAction> {
     let rect = ui.max_rect();
     // Same base fill, overlay and text tiers as the other four panels.
-    let style = PanelStyle::current(dark, frosted);
-    let (ink, faint, border, field) = palette(&style);
+    let style = PanelStyle::current(dark, backdrop.is_some());
+    let (ink, faint, border) = palette(&style);
     let painter = ui.painter();
     style.paint_base(painter, rect);
     painter.rect_filled(
@@ -62,7 +62,13 @@ pub(super) fn paint(
         egui::vec2(BTN_W, BTN_H),
     );
     let new_resp = ui.interact(new_rect, egui::Id::unique("note-new"), egui::Sense::click());
-    painter.rect_filled(new_rect, CornerRadius::same(PanelStyle::R_SMALL), field);
+    style.paint_glass(
+        painter,
+        new_rect,
+        f32::from(PanelStyle::R_SMALL),
+        backdrop,
+        new_resp.hovered(),
+    );
     painter.text(
         new_rect.center(),
         Align2::CENTER_CENTER,
@@ -90,7 +96,7 @@ pub(super) fn paint(
         let note = &notes[start + k];
         let r = row_rect(k);
         if hover == Some(k) {
-            painter.rect_filled(r, CornerRadius::same(PanelStyle::R_CARD), field);
+            style.paint_glass(painter, r, f32::from(PanelStyle::R_CARD), backdrop, true);
         }
         let row_resp = ui.interact(r, egui::Id::unique(("note-row", k)), egui::Sense::click());
         crate::text::draw_truncated(
@@ -142,14 +148,14 @@ pub(super) fn paint(
                 egui::Id::unique(("note-btn", k, key)),
                 egui::Sense::click(),
             );
-            painter.rect_filled(br, PanelStyle::pill(br.height()), field);
+            style.paint_glass(painter, br, br.height() * 0.5, backdrop, resp.hovered());
             painter.text(
                 br.center(),
                 Align2::CENTER_CENTER,
                 label,
                 FontId::proportional(11.5),
-                if label == nooksill_core::i18n::t("Delete") {
-                    Color32::from_rgb(230, 110, 110)
+                if key == 1 {
+                    crate::widgets::style::danger()
                 } else {
                     ink
                 },
@@ -202,7 +208,7 @@ pub(super) fn paint(
         (prev_rect, nooksill_core::i18n::t("Previous"), page > 0),
         (next_rect, nooksill_core::i18n::t("Next"), page + 1 < pages),
     ] {
-        painter.rect_filled(r, CornerRadius::same(PanelStyle::R_SMALL), field);
+        style.paint_glass(painter, r, f32::from(PanelStyle::R_SMALL), backdrop, false);
         painter.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -233,7 +239,7 @@ pub(super) fn page_count(total: usize) -> usize {
 pub fn paint_preview(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     book: &NoteBook,
     page: usize,
     hover: Option<usize>,
@@ -241,7 +247,7 @@ pub fn paint_preview(
     let _ = paint(
         ui,
         dark,
-        frosted,
+        backdrop,
         &book.notes,
         page,
         page_count(book.notes.len()),
@@ -249,9 +255,9 @@ pub fn paint_preview(
     );
 }
 
-fn palette(style: &PanelStyle) -> (Color32, Color32, Color32, Color32) {
-    // The base fill comes from `paint_base`; these four are the text tiers.
-    (style.ink(), style.ink_sub(), style.border(), style.card())
+fn palette(style: &PanelStyle) -> (Color32, Color32, Color32) {
+    // The base fill comes from `paint_base`; these three are the text tiers.
+    (style.ink(), style.ink_sub(), style.border())
 }
 
 #[cfg(test)]

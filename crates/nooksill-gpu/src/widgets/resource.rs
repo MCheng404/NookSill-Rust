@@ -235,6 +235,17 @@ impl ResMonWindow {
         self.visible && (self.next_refresh <= Instant::now() || self.renderer.frost_pending())
     }
 
+    /// Follows `WidgetTheme`, which can change while the panel is alive.
+    /// Returns whether the theme actually flipped.
+    pub fn set_dark(&mut self, dark: bool) -> bool {
+        if self.dark == dark {
+            return false;
+        }
+        self.dark = dark;
+        self.next_refresh = Instant::now();
+        true
+    }
+
     /// Paints one frame.
     pub fn render(&mut self, gpu: &Gpu) -> Result<(), GpuError> {
         self.next_refresh = Instant::now() + Duration::from_secs(1);
@@ -244,10 +255,10 @@ impl ResMonWindow {
         let dark = self.dark;
         let info = self.info;
         let order = self.order.clone();
-        let frosted = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         let raw = self.input.take(self.renderer.size(), self.ppp);
         self.renderer.render(gpu, raw, hwnd, pos, |ui| {
-            draw_panel(ui, dark, frosted, info, &order);
+            draw_panel(ui, dark, backdrop, info, &order);
         })?;
         Ok(())
     }
@@ -376,20 +387,26 @@ fn row_text(kind: ResKind, info: &SysInfo) -> (&'static str, String, Option<Stri
 pub fn paint_preview(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     info: SysInfo,
     order: &[ResKind],
 ) {
-    draw_panel(ui, dark, frosted, info, order);
+    draw_panel(ui, dark, backdrop, info, order);
 }
 
-fn draw_panel(ui: &mut egui::Ui, dark: bool, frosted: bool, info: SysInfo, order: &[ResKind]) {
+fn draw_panel(
+    ui: &mut egui::Ui,
+    dark: bool,
+    backdrop: Option<crate::frost::Backdrop>,
+    info: SysInfo,
+    order: &[ResKind],
+) {
     let rect = ui.max_rect();
     let painter = ui.painter();
-    let style = PanelStyle::current(dark, frosted);
+    let style = PanelStyle::current(dark, backdrop.is_some());
     style.paint_frame(painter, rect);
     let (tc, sub) = (style.ink(), style.ink_sub());
-    let accent = ui.visuals().selection.bg_fill;
+    let accent = crate::widgets::style::accent().unwrap_or(ui.visuals().selection.bg_fill);
 
     painter.text(
         egui::pos2(rect.left() + SIDE_PAD, rect.top() + TOP_PAD),
@@ -427,6 +444,9 @@ fn draw_panel(ui: &mut egui::Ui, dark: bool, frosted: bool, info: SysInfo, order
             );
         }
         if let Some(bar) = row.bar {
+            // The track is the panel's only recessed surface; the rows
+            // themselves are text and carry no card.
+            style.paint_glass(painter, bar, bar.height() * 0.5, backdrop, false);
             painter.rect_filled(bar, PanelStyle::pill(bar.height()), track_fill);
             let filled = bar.width() * f32::from(pct.min(100)) / 100.0;
             if filled > 1.0 {
@@ -438,6 +458,10 @@ fn draw_panel(ui: &mut egui::Ui, dark: bool, frosted: bool, info: SysInfo, order
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Non-layered frost modes hit-test the whole rect; give clear pixels back.
+    if let Some(hit) = crate::present::hit::nchittest(hwnd, msg, lparam) {
+        return hit;
+    }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut ResMonWindow;
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };

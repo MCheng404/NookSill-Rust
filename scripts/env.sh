@@ -98,6 +98,7 @@ else
     fi
     # 自动挑最新的 SDK，避免写死小版本号后换机失效。
     SDK_VER="$(ls -1 "$SDK_ROOT_POSIX/Include" | sort -V | tail -1)"
+    SDK_VER="${SDK_VER%/}"
 
     MSVC_ROOT="$(_to_win_path "$MSVC_ROOT_POSIX")"
     SDK_ROOT="$(_to_win_path "$SDK_ROOT_POSIX")"

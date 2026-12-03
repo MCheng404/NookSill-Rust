@@ -26,6 +26,44 @@ fn ui_theme_codes_are_inverted_relative_to_dock_theme() {
     assert!(!c.ui_is_dark(true));
 }
 
+/// `WidgetTheme` uses the Plate/Menu encoding (0 = light), which is the
+/// opposite of `DockTheme::from_code`, and defaults to following the bar so
+/// existing installs keep the panels they had.
+#[test]
+fn widget_theme_overrides_the_bar_and_defaults_to_following_it() {
+    let mut c = Config {
+        theme: DockTheme::Dark,
+        ..Config::defaults()
+    };
+    assert_eq!(c.get_i32(Key::WIDGET_THEME), 2);
+    assert_eq!(Key::WIDGET_THEME.section(), "widgets");
+    assert!(Key::EXTRA.contains(&Key::WIDGET_THEME));
+    assert!(!Key::ALL.contains(&Key::WIDGET_THEME));
+    assert!(c.widget_is_dark(false), "默认跟随栏体");
+
+    c.apply_i32(Key::WIDGET_THEME, 0);
+    assert!(!c.widget_is_dark(true), "浅色面板要能压过深色栏体");
+
+    c.theme = DockTheme::Light;
+    c.apply_i32(Key::WIDGET_THEME, 1);
+    assert!(c.widget_is_dark(false), "深色面板要能压过浅色栏体");
+
+    // Following the bar must still let the system colour through when the bar
+    // itself follows the system.
+    c.theme = DockTheme::System;
+    c.apply_i32(Key::WIDGET_THEME, 2);
+    assert!(c.widget_is_dark(true));
+    assert!(!c.widget_is_dark(false));
+
+    let mut ini = Ini::new();
+    c.write_ini(&mut ini);
+    assert_eq!(ini.get("widgets", "WidgetTheme"), Some("2"));
+    ini.set("widgets", "WidgetTheme", "1");
+    assert_eq!(Config::from_ini(&ini).get_i32(Key::WIDGET_THEME), 1);
+    ini.set("widgets", "WidgetTheme", "9");
+    assert_eq!(Config::from_ini(&ini).get_i32(Key::WIDGET_THEME), 2);
+}
+
 /// `PanelDismiss` defaults on, lives in `[widgets]` and round-trips.
 ///
 /// It is an own key, so it lives in `EXTRA`: `Key::ALL` must map item-by-item

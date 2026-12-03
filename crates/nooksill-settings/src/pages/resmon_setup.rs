@@ -25,15 +25,17 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
             for kind in rows {
                 let visible = order.contains(&kind);
                 let mut checked = visible;
+                // Arrows are drawn only where a move is possible: at either
+                // end they would look live but do nothing.
+                let can_up = visible && order.first() != Some(&kind);
+                let can_down = visible && order.last() != Some(&kind);
                 row(ui, ctx.state, t(kind.label()), "", |ui, id| {
                     switch_widget(ui, id, &mut checked);
-                    if visible {
-                        if small_button(ui, "↓", "") && resource::move_down(&mut order, kind) {
-                            changed = true;
-                        }
-                        if small_button(ui, "↑", "") && resource::move_up(&mut order, kind) {
-                            changed = true;
-                        }
+                    if can_down && small_button(ui, "↓", t("Move down")) {
+                        changed |= resource::move_down(&mut order, kind);
+                    }
+                    if can_up && small_button(ui, "↑", t("Move up")) {
+                        changed |= resource::move_up(&mut order, kind);
                     }
                 });
                 if checked != visible {

@@ -61,7 +61,7 @@ impl Dock {
         let c = self.map(left, self.geom.bar_top, m.clock_w as f32, m.bar_h, p);
         self.paint_card_bg(painter, c, dark, p);
 
-        let (tc, dc) = (WidgetStyle::ink(dark), WidgetStyle::ink_sub(dark));
+        let (tc, dc) = (self.widget_ink(dark), WidgetStyle::ink_sub(dark));
         // Rows split the card height; the card can show one or two lines.
         // Derive font size from logical row height so DPI is applied once.
         let n = lines.len().max(1);
@@ -174,6 +174,9 @@ impl Dock {
             // Draw the dot only for running apps.
             if self.cfg.dots && it.running {
                 self.paint_running_dot(painter, p, dark, lx, sz);
+            }
+            if it.window_count > 1 {
+                self.paint_window_count(painter, p, it, lx, sz);
             }
         }
     }
@@ -346,6 +349,41 @@ impl Dock {
         painter.rect_filled(dot, radius, fill);
     }
 
+    /// Small count chip at the icon's outer corner for grouped windows.
+    pub(super) fn paint_window_count(
+        &self,
+        painter: &egui::Painter,
+        p: Proj,
+        it: &DockItem,
+        lx: f32,
+        sz: f32,
+    ) {
+        let m = &self.metrics;
+        let r = (sz * 0.16).max(6.0);
+        let d = r * 2.0;
+        // `u` runs along the bar, `v` inward from its screen edge. The chip
+        // sits at the top-right (horizontal) or top-inner (vertical) corner.
+        let (u, v) = match self.cfg.edge {
+            Edge::Left | Edge::Right => (lx + d * 0.6, self.geom.icon_bottom - sz + d * 0.6),
+            _ => (lx + sz - d * 0.6, self.geom.icon_bottom - sz + d * 0.6),
+        };
+        let (x, y, w, h) = layout::map_rect(self.cfg.edge, u, v, d, d, m.lh as f32);
+        let rect = EguiRect::from_min_size(self.to_egui(x, y, p), egui::vec2(w * p.k, h * p.k));
+        let fill = self
+            .cfg
+            .runtime_accent
+            .map(|a| argbc(255, a[0], a[1], a[2]))
+            .unwrap_or_else(|| argbc(255, 46, 123, 246));
+        painter.rect_filled(rect, CornerRadius::same(r8(r * p.k)), fill);
+        let text = it.window_count.min(99).to_string();
+        let font = FontId::proportional((r * 1.1).max(8.0) * p.k);
+        let galley = painter.layout_no_wrap(text, font, argbc(255, 255, 255, 255));
+        let pos = Align2::CENTER_CENTER
+            .align_size_within_rect(galley.size(), rect)
+            .min;
+        painter.galley(pos, galley, argbc(255, 255, 255, 255));
+    }
+
     /// Drag ghost: translucent, 15% larger than the slot.
     ///
     /// Uses client coordinates directly; it follows the cursor, not the dock axis.
@@ -392,17 +430,68 @@ impl Dock {
         }
     }
 
-    /// Hover bubble; only when labels are on and the icon has grown.
-    pub(super) fn paint_hover_bubble(&self, painter: &egui::Painter, p: Proj) {
-        // No label while dragging; the ghost already sits under the cursor.
-        if self.dragging().is_some() {
+    /// Gap handle between the bar and the widget strip.
+    ///
+    /// Mirrors upstream: a small pill with left/right arrows, visible while
+    /// the cursor is in the seam or while the gap is being dragged.
+    pub(super) fn paint_gap_handle(&self, painter: &egui::Painter, p: Proj, dark: bool) {
+        if !self.cfg.edge.is_horizontal() || self.metrics.widgets.len == 0 {
             return;
         }
-        let Some(hot) = self.hot else { return };
-        if !self.cfg.labels || !it_visible(self, hot) {
+        let hot = self.gap_dragging() || self.gap_zone(self.mouse.0, self.mouse.1).is_some();
+        if !hot {
             return;
         }
-        self.paint_bubble(painter, hot, p);
+        let Some(cx) = self.gap_zone(self.mouse.0, self.mouse.1) else {
+            return;
+        };
+        let cy = self.geom.bar_top + self.metrics.bar_h / 2.0;
+        let pw = self.pxf(16).max(6.0);
+        let ph = self.pxf(24).max(8.0);
+        let c = self.map(cx - pw / 2.0, cy - ph / 2.0, pw, ph, p);
+        let plate = if dark {
+            Color32::from_rgba_unmultiplied(70, 74, 88, 230)
+        } else {
+            Color32::from_rgba_unmultiplied(250, 251, 254, 235)
+        };
+        painter.rect_filled(c, CornerRadius::same((pw * p.k / 2.0) as u8), plate);
+        painter.rect_stroke(
+            c,
+            CornerRadius::same((pw * p.k / 2.0) as u8),
+            Stroke::new(
+                1.0,
+                if dark {
+                    Color32::from_white_alpha(120)
+                } else {
+                    Color32::from_black_alpha(90)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let color = if dark {
+            Color32::from_rgb(235, 238, 246)
+        } else {
+            Color32::from_rgb(40, 44, 56)
+        };
+        let half = pw * p.k * 0.30;
+        let cy = c.center().y;
+        painter.line_segment(
+            [
+                Pos2::new(c.center().x - half, cy),
+                Pos2::new(c.center().x + half, cy),
+            ],
+            Stroke::new(1.6, color),
+        );
+        for (x, dir) in [(c.center().x - half, 1.0), (c.center().x + half, -1.0)] {
+            painter.line_segment(
+                [Pos2::new(x, cy), Pos2::new(x + 2.5 * dir, cy - 2.5)],
+                Stroke::new(1.6, color),
+            );
+            painter.line_segment(
+                [Pos2::new(x, cy), Pos2::new(x + 2.5 * dir, cy + 2.5)],
+                Stroke::new(1.6, color),
+            );
+        }
     }
 
     /// Bar body: solid or gradient, with an optional border.
@@ -496,70 +585,6 @@ impl Dock {
     /// Two bar colours: custom solid, synced accent, then theme default.
     pub(super) fn bar_colors(&self, dark: bool) -> ((f32, f32, f32), (f32, f32, f32)) {
         bar_colors_of(&self.cfg, dark)
-    }
-
-    /// Hover bubble: width is text + 24, height 28, radius 9.
-    ///
-    /// Placement depends on the dock edge and is clamped inside the window.
-    pub(super) fn paint_bubble(&self, painter: &egui::Painter, index: usize, p: Proj) {
-        let k = p.k;
-        let m = &self.metrics;
-        let it = &self.items[index];
-        let sz = it.cur;
-        let text = it.name.as_str();
-        let (ix, iy, iw, ih) = layout::map_rect(
-            self.cfg.edge,
-            self.geom.slot_l[index],
-            self.geom.icon_bottom - sz,
-            sz,
-            sz,
-            m.lh as f32,
-        );
-        let font = FontId::proportional(12.0);
-        let color = argbc(255, 245, 245, 247);
-        // Reuse the galley for measuring and drawing; `painter.text` shapes twice.
-        let galley = painter.layout_no_wrap(text.to_owned(), font, color);
-        let text_w = galley.size().x;
-        let w = text_w + 24.0 * k;
-        let h = 28.0 * k;
-        let (mut x, mut y) = match self.cfg.edge {
-            Edge::Top => (ix + iw / 2.0 - w / 2.0, iy + ih + 8.0 * k),
-            Edge::Left => (ix + iw + 10.0 * k, iy + ih / 2.0 - h / 2.0),
-            Edge::Right => (ix - 10.0 * k - w, iy + ih / 2.0 - h / 2.0),
-            Edge::Bottom => (ix + iw / 2.0 - w / 2.0, iy - 8.0 * k - h),
-        };
-        // Clamp 4 px inside the window; vertical docks swap width and height.
-        let (win_w, win_h) = layout::physical_size(self.cfg.edge, m.lw, m.lh);
-        let (win_w, win_h) = (win_w as f32, win_h as f32);
-        if x < 4.0 * k {
-            x = 4.0 * k;
-        }
-        if x + w > win_w - 4.0 * k {
-            x = win_w - 4.0 * k - w;
-        }
-        if y < 4.0 * k {
-            y = 4.0 * k;
-        }
-        if y + h > win_h - 4.0 * k {
-            y = win_h - 4.0 * k - h;
-        }
-        let p0 = self.to_egui(x, y, p);
-        let rect = EguiRect::from_min_size(p0, egui::vec2(w, h));
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(r8(9.0 * k)),
-            argbc(228, 38, 38, 42),
-        );
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(r8(9.0 * k)),
-            Stroke::new(1.0 * k, argbc(50, 255, 255, 255)),
-            StrokeKind::Middle,
-        );
-        let pos = Align2::CENTER_CENTER
-            .align_size_within_rect(galley.size(), rect)
-            .min;
-        painter.galley(pos, galley, color);
     }
 
     /// Dock-local logical to canvas coordinates, including the hide offset.

@@ -85,7 +85,8 @@ fn item_row(ctx: &mut Ctx<'_>, ui: &mut Ui, index: usize, item: &Item) {
     let editing = ctx.state.editing == Some(index);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.set_max_width(ui.available_width() - 190.0);
+            // Clamped: the buttons to the right can exceed a narrow pane.
+            ui.set_max_width((ui.available_width() - 190.0).max(120.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("[{}]", kind_tag(item.kind)))
@@ -236,8 +237,8 @@ fn edit_form(ctx: &mut Ctx<'_>, ui: &mut Ui, index: usize, item: &Item) {
         // column two, and the other rows' `available_width() - 60` would go
         // negative on the next frame and panic.
         //
-        // Only formats the shell can decode are offered: there is no PNG or
-        // JPEG decoder, so listing them would let the user pick a dead path.
+        // The picker filters to shell icon formats; other still images still
+        // decode through WIC when chosen explicitly.
         ui.horizontal(|ui| {
             ui.label(nooksill_core::i18n::t("Icon:"));
             let shown = if item.icon_src.is_empty() {

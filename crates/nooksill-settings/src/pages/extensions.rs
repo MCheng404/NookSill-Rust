@@ -36,7 +36,7 @@ pub struct PluginRow {
     pub enabled: bool,
 }
 
-use super::widgets::{button, card, switch_row, toggle, Ctx};
+use super::widgets::{button, card, small_button, switch_row, toggle, Ctx};
 use super::Command;
 
 /// Human-readable host-link health codes; the raw code stays in the tooltip.
@@ -63,7 +63,7 @@ fn error_label(code: &str) -> &'static str {
 pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
     let t = nooksill_core::i18n::t;
 
-    card(ctx, ui, t("Extensions"), "", |ctx, ui| {
+    card(ctx, ui, t("Host Link apps"), "", |ctx, ui| {
         toggle(
             ctx,
             ui,
@@ -78,8 +78,6 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
             t("Rescan on launchpad open"),
             t("Re-read every published manifest each time."),
         );
-        ui.add_space(6.0);
-        button(ctx, ui, t("Rescan now"), Command::HostLinkRescan);
     });
 
     card(ctx, ui, t("Discovered extensions"), "", |ctx, ui| {
@@ -91,6 +89,8 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 .small()
                 .weak(),
             );
+            ui.add_space(6.0);
+            button(ctx, ui, t("Rescan now"), Command::HostLinkRescan);
             return;
         }
         let rows = ctx.state.extensions.clone();
@@ -107,13 +107,13 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
             ui.label(RichText::new(format!("{status} · {}", error_label(&row.detail))).small())
                 .on_hover_text(&row.detail);
             ui.horizontal(|ui| {
-                if ui.button(t("Health check")).clicked() {
+                if small_button(ui, t("Health check"), "") {
                     ctx.out.command = Some(Command::HostLinkCheck(row.id.clone()));
                 }
-                if ui.button(t("Open")).clicked() {
+                if small_button(ui, t("Open"), "") {
                     ctx.out.command = Some(Command::HostLinkActivate(row.id.clone()));
                 }
-                if ui.button(t("Add to Dock")).clicked() {
+                if small_button(ui, t("Add to Dock"), "") {
                     ctx.out.command = Some(Command::HostLinkAddToDock {
                         id: row.id.clone(),
                         name: row.name.clone(),
@@ -121,6 +121,8 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 }
             });
         }
+        ui.add_space(6.0);
+        button(ctx, ui, t("Rescan now"), Command::HostLinkRescan);
     });
 
     card(
@@ -131,7 +133,7 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
         |ctx, ui| {
             for &(name, url, note) in SUPPORTED {
                 ui.horizontal(|ui| {
-                    if ui.button(name).clicked() {
+                    if small_button(ui, name, "") {
                         ctx.out.command = Some(Command::OpenUrl(url));
                     }
                     ui.label(RichText::new(t(note)).small().weak());
@@ -141,7 +143,6 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
     );
 
     card(ctx, ui, t("Plugins"), "", |ctx, ui| {
-        button(ctx, ui, t("Rescan plugins"), Command::PluginRescan);
         if ctx.state.plugins.is_empty() {
             ui.label(
                 RichText::new(t(
@@ -150,12 +151,15 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 .small()
                 .weak(),
             );
+            ui.add_space(6.0);
+            button(ctx, ui, t("Rescan plugins"), Command::PluginRescan);
             return;
         }
+        button(ctx, ui, t("Rescan plugins"), Command::PluginRescan);
         let rows = ctx.state.plugins.clone();
         for row in rows {
             ui.add_space(4.0);
-            let label = format!("{} {} {}", row.name, t("Version"), row.version);
+            let label = format!("{} · {}", row.name, row.version);
             if !row.description.is_empty() {
                 ui.label(RichText::new(&row.description).small().weak());
             }
@@ -173,7 +177,7 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
             if let Some(on) = switch_row(ui, ctx.state, &label, &row.author, row.enabled) {
                 ctx.out.command = Some(Command::PluginToggle(row.id.clone(), on));
             }
-            if !row.homepage.is_empty() && ui.button(t("Open plugin page")).clicked() {
+            if !row.homepage.is_empty() && small_button(ui, t("Open plugin page"), "") {
                 ctx.out.command = Some(Command::OpenDynamicUrl(row.homepage.clone()));
             }
         }

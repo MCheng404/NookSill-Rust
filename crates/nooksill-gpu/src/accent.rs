@@ -61,11 +61,8 @@ pub fn apply_visuals(ui: &mut Ui, cfg: &Config) {
     // backdrop adds another stop and drops it to ~3:1. Only `noninteractive`
     // is raised: other states sit on accent fills or are colored by widgets,
     // and `weak_text_color()` derives from this at 60%.
-    vis.widgets.noninteractive.fg_stroke.color = if vis.dark_mode {
-        Color32::from_rgb(232, 234, 240)
-    } else {
-        Color32::from_rgb(28, 32, 38)
-    };
+    let ink = nooksill_core::theme::tokens(vis.dark_mode).ink;
+    vis.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(ink[0], ink[1], ink[2]);
 
     // Unify corner radius: 10 for interactive controls, 12 for popups. egui's
     // 2-4px default clashes with the 18px cards.

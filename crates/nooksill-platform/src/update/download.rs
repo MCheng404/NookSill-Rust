@@ -186,8 +186,7 @@ pub fn stage(
                 on_progress(release.exe.size, release.exe.size);
                 let actual = staging::sha256_file(&part)?;
                 if actual == expected {
-                    staging::write_marker(&expected, release.exe.size)?;
-                    let path = staging::finalize(&part)?;
+                    let path = finish(release, &part, &expected, release.exe.size)?;
                     cache::remember_mirror(&candidate);
                     return Ok(path);
                 }
@@ -222,10 +221,20 @@ pub fn stage(
             last = format!("checksum mismatch from {candidate}");
             continue;
         }
-        staging::write_marker(&expected, len)?;
-        let path = staging::finalize(&part)?;
+        let path = finish(release, &part, &expected, len)?;
         cache::remember_mirror(&candidate);
         return Ok(path);
     }
     Err(UpdateError::AllMirrorsFailed(last))
+}
+
+fn finish(release: &Release, part: &Path, digest: &str, size: u64) -> Result<PathBuf, UpdateError> {
+    if !release.archive {
+        staging::write_marker(digest, size)?;
+        return staging::finalize(part);
+    }
+    let archive = staging::finalize_archive(part)?;
+    let exe = staging::unpack_archive(&archive)?;
+    let _ = std::fs::remove_file(archive);
+    Ok(exe)
 }

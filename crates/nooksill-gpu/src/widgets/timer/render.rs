@@ -33,14 +33,14 @@ impl ToolWindow {
         let typing = self.typing;
         let typed = self.typed.clone();
         let composing = self.ime.composing().to_owned();
-        let frosted = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         let mut hits = Hits::default();
 
         self.renderer.render(gpu, raw, hwnd, pos, |ui| {
             hits = draw_panel(
                 ui,
                 dark,
-                frosted,
+                backdrop,
                 state,
                 now_ms,
                 hover,

@@ -23,9 +23,11 @@ pub const LEGACY_SECTION: &str = "Settings";
 
 mod apply;
 mod ini_io;
+mod key_names;
 mod key_query;
 mod keys;
 mod migrate;
+mod sections;
 
 pub mod panel;
 
@@ -122,6 +124,24 @@ code_enum!(DockMode { Always = 0, AutoHide = 1, SmartHide = 2 }, default = DockM
 code_enum!(Edge { Bottom = 0, Top = 1, Left = 2, Right = 3 }, default = Edge::Bottom);
 code_enum!(DotStyle { Bar = 0, Dot = 1 }, default = DotStyle::Bar);
 
+/// Taskbar application buttons: list rows or a compact grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrayAppsLayout {
+    #[default]
+    List = 0,
+    Grid = 1,
+}
+code_enum!(TrayAppsLayout { List = 0, Grid = 1 }, default = TrayAppsLayout::List);
+
+/// Overflow behaviour when a list has more rows than one screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrayListOverflow {
+    #[default]
+    Scroll = 0,
+    Columns = 1,
+}
+code_enum!(TrayListOverflow { Scroll = 0, Columns = 1 }, default = TrayListOverflow::Scroll);
+
 /// Full `[Settings]` model. Lengths are 96 DPI logical pixels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -197,6 +217,9 @@ pub struct Config {
     /// Custom proxy address for `[update] Proxy`, e.g. `http://127.0.0.1:7890`.
     /// Empty means no override regardless of `NetProxy`.
     pub proxy: String,
+    /// Program names (substring, `;` separated) whose foreground panel must sit
+    /// above the Dock (`[Misc] RaiseAbove`, upstream-compatible).
+    pub raise_above: String,
     /// Runtime accent color (RGB 0..=255) resolved from the system accent.
     ///
     /// Not persisted: `None` means the theme default.

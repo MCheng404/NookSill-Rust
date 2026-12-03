@@ -85,6 +85,7 @@ impl CcWindow {
             moved: false,
             pending_order: None,
             toggles: Toggles::default(),
+            radio: RadioBridge::default(),
             // Probing DDC/CI is slow and may block: do it on first open, not
             // during preload.
             brightness: None,
@@ -148,7 +149,7 @@ impl CcWindow {
             }
         }
         // Radios are re-read on every open: the user may have toggled them
-        // from the system flyout.
+        // from the system flyout. The worker posts the result back later.
         self.refresh_toggles();
         // DDC/CI is probed on every open: monitor handles die on a mode
         // change, and the slider row only exists when the probe answers.
@@ -187,6 +188,17 @@ impl CcWindow {
     #[must_use]
     pub fn due(&mut self) -> bool {
         self.visible && (self.next_repaint <= Instant::now() || self.renderer.frost_pending())
+    }
+
+    /// Follows `WidgetTheme`, which can change while the panel is alive.
+    /// Returns whether the theme actually flipped.
+    pub fn set_dark(&mut self, dark: bool) -> bool {
+        if self.dark == dark {
+            return false;
+        }
+        self.dark = dark;
+        self.next_repaint = Instant::now();
+        true
     }
 
     /// Sets the icon theme color.

@@ -22,7 +22,7 @@ pub(super) struct Input<'a> {
 pub(super) fn draw_panel(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     state: &ToolState,
     now_ms: i64,
     hover: Option<egui::Pos2>,
@@ -33,13 +33,12 @@ pub(super) fn draw_panel(
     // Shared panel style. The old code passed `argbc(a,r,g,b)` as if it were
     // RGBA here, which gave bright pink in dark mode and red at alpha 34 in
     // light mode, so the text was unreadable.
-    let style = PanelStyle::current(dark, frosted);
+    let style = PanelStyle::current(dark, backdrop.is_some());
     style.paint_frame(painter, rect);
     let (tc, sub) = (style.ink(), style.ink_sub());
-    let accent = ui.visuals().selection.bg_fill;
-    // Secondary pill fill and hover fill, sharing the sub-card color tiers.
+    let accent = crate::widgets::style::accent().unwrap_or(ui.visuals().selection.bg_fill);
+    // Secondary pill fill; the glass surfaces go through `paint_glass`.
     let pill = style.card();
-    let hover_bg = style.card_hover();
 
     let pad = 16.0;
     let mut hits = Hits::default();
@@ -74,11 +73,11 @@ pub(super) fn draw_panel(
             EguiRect::from_min_size(egui::pos2(x0 + i as f32 * 68.0, sy), egui::vec2(64.0, 26.0));
         hits.mode[i] = r;
         let active = state.mode == *mode;
-        painter.rect_filled(
-            r,
-            CornerRadius::same(PanelStyle::R_CARD),
-            if active { accent } else { pill },
-        );
+        if active {
+            style.paint_glass_accent(painter, r, f32::from(PanelStyle::R_CARD), backdrop, accent);
+        } else {
+            style.paint_glass(painter, r, f32::from(PanelStyle::R_CARD), backdrop, false);
+        }
         painter.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -127,14 +126,18 @@ pub(super) fn draw_panel(
         );
         hits.action[i] = r;
         // Only start/pause uses the accent color, the rest are secondary.
-        let fill = if i == 0 {
-            accent
-        } else if hover == Some(r.center()) || hover.is_some_and(|p| r.contains(p)) {
-            hover_bg
+        let hovered = hover == Some(r.center()) || hover.is_some_and(|p| r.contains(p));
+        if i == 0 {
+            style.paint_glass_accent(painter, r, f32::from(PanelStyle::R_FIELD), backdrop, accent);
         } else {
-            pill
-        };
-        painter.rect_filled(r, CornerRadius::same(PanelStyle::R_FIELD), fill);
+            style.paint_glass(
+                painter,
+                r,
+                f32::from(PanelStyle::R_FIELD),
+                backdrop,
+                hovered,
+            );
+        }
         painter.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -161,7 +164,7 @@ pub(super) fn draw_panel(
         let del = EguiRect::from_min_size(egui::pos2(r.right() - 24.0, ty), egui::vec2(24.0, 24.0));
         hits.deletes.push(del);
         if hover.is_some_and(|p| r.contains(p)) {
-            painter.rect_filled(r, CornerRadius::same(PanelStyle::R_SMALL), hover_bg);
+            style.paint_glass(painter, r, f32::from(PanelStyle::R_SMALL), backdrop, true);
         }
         // Checkbox
         let box_rect =
@@ -176,11 +179,13 @@ pub(super) fn draw_panel(
             // bundled font has no check glyph and would render a tofu box.
             check_mark(painter, box_rect.center(), 3.0, Color32::WHITE);
         }
-        painter.text(
+        crate::text::draw_truncated(
+            painter,
             egui::pos2(x0 + 22.0, ty + 4.0),
             Align2::LEFT_TOP,
             &todo.text,
-            FontId::proportional(12.0),
+            w - 48.0,
+            12.0,
             if todo.done { sub } else { tc },
         );
         // Same for the delete symbol: the cross glyph is missing too.
@@ -192,7 +197,7 @@ pub(super) fn draw_panel(
     let add = EguiRect::from_min_size(egui::pos2(x0, ty), egui::vec2(w, 24.0));
     hits.add = add;
     if input.typing {
-        painter.rect_filled(add, PanelStyle::pill(add.height()), pill);
+        style.paint_glass(painter, add, add.height() * 0.5, backdrop, false);
         // Committed text plus the pinyin being composed. The pinyin gets an
         // underline so the user sees it is still in the IME and not lost.
         let shown = format!("{}{}", input.typed, input.composing);
@@ -205,11 +210,13 @@ pub(super) fn draw_panel(
                 sub,
             );
         } else {
-            painter.text(
+            crate::text::draw_truncated(
+                painter,
                 egui::pos2(x0 + 6.0, ty + 4.0),
                 Align2::LEFT_TOP,
                 &shown,
-                FontId::proportional(12.0),
+                w - 12.0,
+                12.0,
                 tc,
             );
             if !input.composing.is_empty() {
@@ -238,7 +245,7 @@ pub(super) fn draw_panel(
         }
     } else {
         if hover.is_some_and(|p| add.contains(p)) {
-            painter.rect_filled(add, PanelStyle::pill(add.height()), hover_bg);
+            style.paint_glass(painter, add, add.height() * 0.5, backdrop, true);
         }
         painter.text(
             egui::pos2(x0 + 2.0, ty + 4.0),

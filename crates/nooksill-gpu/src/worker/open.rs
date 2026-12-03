@@ -59,7 +59,7 @@ pub(super) fn open_thread(rx: Receiver<OpenJob>) {
         // instead of `is_some_and(activate)`.
         if !job.force {
             if let Some(exe) = &key {
-                let r = app_window::activate(exe, job.toggle);
+                let r = app_window::activate_group(exe, job.toggle);
                 if trace() {
                     eprintln!("[launch] 激活 {} → {r:?}", item.name);
                 }

@@ -35,7 +35,7 @@ cargo test  --workspace        # Logic Layer + Settings Interface (No Need for M
 PROBE_LIST=1 ./target/x86_64-pc-windows-msvc/release/probe.exe   # First Check Adapter List
 ```
 **After Cloning, Do It Once** `git config core.hooksPath .githooks`, Otherwise the Fast Commit Gates (Comments / File Size / ASCII Commit Message / `fmt` / `clippy`) Will Not Take Effect. All commit messages must be plain ASCII English. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for Submission Information Format and Branch Convention.
-Artifacts: `./scripts/package.sh [--release]` → `dist/NookSill-<version>-win64[-debug].exe` + `.sha256` (Plain Files, No Zip). Debug Builds Carry a Build Number and Commit (`X.Y.Z-<n>-<sha>`), Releases Are Stable (`X.Y.Z`); See Section 4 of [`BUILD.md`](BUILD.md).
+Artifacts: `./scripts/package.sh [--release]` → `dist/NookSill-<version>-win64[-debug].zip` + `.zip.sha256` (portable folder; extract and run `NookSill.exe`). A bare exe remains for the installer build. Debug Builds Carry a Build Number and Commit (`X.Y.Z-<n>-<sha>`), Releases Are Stable (`X.Y.Z`); See Section 4 of [`BUILD.md`](BUILD.md).
 Dependency Versions: `egui 0.37` / `egui-wgpu 0.37` / `wgpu 30` / `windows 0.62`, All Taking the Latest at Present.
 
 UI language follows the Windows display language by default. Override it in

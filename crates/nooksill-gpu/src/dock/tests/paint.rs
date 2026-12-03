@@ -75,10 +75,34 @@ fn widget_ink_is_readable_in_both_themes() {
         "深色主题文字应当是亮色：{r},{g},{b}"
     );
 
-    let [r, _, _, a] = WidgetStyle::ink_sub(false).to_srgba_unmultiplied();
-    assert!(a >= 200 && r < 120, "次要文字也要有足够对比度");
+    let [r, g, b, a] = WidgetStyle::ink_sub(false).to_srgba_unmultiplied();
+    assert_eq!(a, 255, "次要文字必须不透明");
+    assert!(
+        nooksill_core::color::contrast_ratio([r, g, b], [246, 247, 250]) >= 4.5,
+        "浅色日期在磨砂卡片上要达 AA：{r},{g},{b}"
+    );
+    let [r, g, b, a] = WidgetStyle::ink_sub(true).to_srgba_unmultiplied();
+    assert_eq!(a, 255, "次要文字必须不透明");
+    assert!(
+        nooksill_core::color::contrast_ratio([r, g, b], [60, 62, 70]) >= 4.5,
+        "深色日期在磨砂卡片上要达 AA：{r},{g},{b}"
+    );
     let [_, _, _, a] = WidgetStyle::rule(false).to_srgba_unmultiplied();
     assert!(a > 0 && a < 150, "细线是装饰，不该压过文字");
+}
+
+/// Off tiles and panel captions keep AA contrast over frosted glass.
+#[test]
+fn panel_secondary_ink_contrasts_with_frosted_cards() {
+    for (dark, bg) in [(false, [246, 247, 250]), (true, [60, 62, 70])] {
+        let style = crate::widgets::style::PanelStyle::preview(dark, true);
+        let [r, g, b, a] = style.ink_sub().to_srgba_unmultiplied();
+        assert_eq!(a, 255, "次要文字必须不透明");
+        assert!(
+            nooksill_core::color::contrast_ratio([r, g, b], bg) >= 4.5,
+            "关闭态磁贴标签要达 AA：{r},{g},{b}"
+        );
+    }
 }
 
 /// Widget font size is the same logical size at every DPI.

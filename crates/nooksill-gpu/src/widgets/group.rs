@@ -32,9 +32,9 @@ use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, RegisterClassW, SetWindowLongPtrW,
-    GWLP_USERDATA, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOPMOST, WS_POPUP,
+    GWLP_USERDATA, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::frame::FrameRenderer;
@@ -70,6 +70,18 @@ pub enum GroupAction {
     Move(usize, i32),
     /// Dissolve the whole group.
     Dissolve,
+    /// Open the folder in Explorer (folder popups only).
+    OpenFolder,
+}
+
+/// What a row does, beyond launching its path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KidRole {
+    /// Normal child.
+    #[default]
+    Normal,
+    /// Last fan row: a round arrow button that opens the folder itself.
+    OpenFolder,
 }
 
 /// One child in the panel.
@@ -79,6 +91,8 @@ pub struct GroupKid {
     pub path: String,
     pub kind: ItemKind,
     pub running: bool,
+    /// Folder popup rows use `OpenFolder` for the last entry.
+    pub role: KidRole,
 }
 
 /// Fan settings derived from `[advanced] FolderFan` and the `Fan*` keys.
@@ -96,6 +110,12 @@ pub struct FanSpec {
     pub bg_dark: i32,
     pub fg_light: i32,
     pub fg_dark: i32,
+    /// Grid panel opacity percent; 0 keeps the global `PanelOpacity`.
+    pub grid_opacity: u8,
+    /// Grid panel corner radius (logical points); 0 keeps the panel default.
+    pub grid_radius: f32,
+    /// Grid panel blur factor percent; 100 keeps the global radius.
+    pub grid_blur: i32,
 }
 
 impl Default for FanSpec {
@@ -108,6 +128,9 @@ impl Default for FanSpec {
             bg_dark: -1,
             fg_light: -1,
             fg_dark: -1,
+            grid_opacity: 0,
+            grid_radius: 0.0,
+            grid_blur: 100,
         }
     }
 }
@@ -124,6 +147,9 @@ impl FanSpec {
             bg_dark: cfg.get_i32(Key::FAN_BG_D),
             fg_light: cfg.get_i32(Key::FAN_FG_L),
             fg_dark: cfg.get_i32(Key::FAN_FG_D),
+            grid_opacity: cfg.get_i32(Key::GRID_OP).clamp(0, 100) as u8,
+            grid_radius: cfg.get_i32(Key::GRID_RAD).clamp(0, 40) as f32,
+            grid_blur: cfg.get_i32(Key::GRID_BLUR).clamp(0, 200),
         }
     }
 
@@ -176,13 +202,16 @@ pub fn logical_size(count: usize, fan: &FanSpec) -> (f32, f32) {
 }
 
 fn grid_size(count: usize) -> (f32, f32) {
-    let rows = count.div_ceil(COLS).max(1);
+    let rows = count.div_ceil(COLS).clamp(1, MAX_GRID_ROWS);
     let w = (COLS as f32 * CELL_W + PAD * 2.0).min(CELL_W * count as f32 + PAD * 2.0);
     let h = HEADER_H + PAD + rows as f32 * CELL_H + PAD;
     (w.max(200.0), h)
 }
 
-fn grid_rect(k: usize, count: usize) -> Option<(f32, f32, f32, f32)> {
+/// Rows shown before the grid scrolls.
+const MAX_GRID_ROWS: usize = 5;
+
+fn grid_rect(k: usize, count: usize, scroll: f32) -> Option<(f32, f32, f32, f32)> {
     if k >= count {
         return None;
     }
@@ -190,7 +219,7 @@ fn grid_rect(k: usize, count: usize) -> Option<(f32, f32, f32, f32)> {
     let col = k % cols;
     let row = k / cols;
     let x = PAD + col as f32 * CELL_W + (CELL_W - ICON_S) / 2.0;
-    let y = HEADER_H + PAD + row as f32 * CELL_H;
+    let y = HEADER_H + PAD + row as f32 * CELL_H - scroll;
     Some((x, y, ICON_S, ICON_S))
 }
 
@@ -200,17 +229,28 @@ fn grid_rect(k: usize, count: usize) -> Option<(f32, f32, f32, f32)> {
 /// must share the same geometry.
 #[must_use]
 pub fn cell_rect(k: usize, count: usize, fan: &FanSpec) -> Option<(f32, f32, f32, f32)> {
+    cell_rect_at(k, count, fan, 0.0)
+}
+
+/// Same as [`cell_rect`], with the grid scrolled by `scroll` logical points.
+#[must_use]
+pub fn cell_rect_at(
+    k: usize,
+    count: usize,
+    fan: &FanSpec,
+    scroll: f32,
+) -> Option<(f32, f32, f32, f32)> {
     if k >= count {
         return None;
     }
     if !fan.fan {
-        return grid_rect(k, count);
+        return grid_rect(k, count, scroll);
     }
     nooksill_core::layout::fan_panel(count, fan.arc_deg, fan.gap_px, &fan_box())
         .slots
         .get(k)
         .copied()
-        .or_else(|| grid_rect(k, count))
+        .or_else(|| grid_rect(k, count, scroll))
 }
 
 /// Pick a layout that fits `avail` (logical points).
@@ -259,6 +299,10 @@ pub struct GroupWindow {
     released: Option<usize>,
     /// Pending action.
     action: GroupAction,
+    /// Grid scroll offset, logical points.
+    scroll: f32,
+    /// Folder path when this panel lists a folder rather than a group.
+    open_folder: Option<String>,
     /// Instant of the next repaint.
     next_repaint: Option<Instant>,
 }

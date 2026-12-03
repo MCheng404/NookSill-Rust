@@ -39,6 +39,7 @@ fn harness(text: &str) -> Harness<'static, St> {
                         icon: FieldIcon::Search,
                         trailing: Some("Ctrl K"),
                         clearable: true,
+                        label: None,
                     },
                 );
             },

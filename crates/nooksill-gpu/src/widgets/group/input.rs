@@ -59,6 +59,22 @@ impl GroupWindow {
                 None
             }
             WM_RBUTTONDOWN | WM_RBUTTONUP => None,
+            WM_MOUSEWHEEL => {
+                // High word is a signed short; 120 = one notch.
+                let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16;
+                if !self.fan.fan && delta != 0 {
+                    let rows = self.kids.len().div_ceil(COLS);
+                    let visible = rows.min(MAX_GRID_ROWS);
+                    let max = (rows - visible) as f32 * CELL_H;
+                    if max > 0.0 {
+                        let step = f32::from(delta) / 120.0 * CELL_H * 0.7;
+                        self.scroll = (self.scroll - step).clamp(0.0, max);
+                        self.hover = None;
+                        self.next_repaint = Some(Instant::now());
+                    }
+                }
+                Some(LRESULT(0))
+            }
             WM_KEYDOWN => {
                 // Esc hides the panel; it closes even without the mouse
                 // capture, which is the only way out when `PanelDismiss` is

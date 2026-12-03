@@ -1,10 +1,19 @@
 //! Appearance page: size, background, colours, borders.
 
-use egui::Ui;
+use egui::{RichText, Ui};
 use nooksill_core::config::Key;
 
-use super::options::{BG_OPTS, MENU_THEME_OPTS, THEME_OPTS};
-use super::widgets::{accent_row, card, combo, slider, toggle, Ctx};
+use super::options::{BG_OPTS, FROST_MODE_OPTS, MENU_THEME_OPTS, RIM_OPTS, THEME_OPTS};
+use super::widgets::{accent_row, card, color_row, combo, slider, toggle, Ctx};
+
+/// A quiet explanatory line under a row.
+pub(super) fn note(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .small()
+            .color(ui.visuals().weak_text_color()),
+    );
+}
 
 pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
     card(
@@ -36,6 +45,22 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 Key::UI_ACCENT_CC_ICONS,
                 nooksill_core::i18n::t("Apply accent to Control Center icons"),
                 nooksill_core::i18n::t("Tint tile outlines; off uses a neutral foreground"),
+            );
+            color_row(
+                ctx,
+                ui,
+                Key::UI_DANGER,
+                nooksill_core::i18n::t("Warning colour"),
+                nooksill_core::i18n::t(
+                    "Weekend dates, solar terms and Delete. Independent of the accent",
+                ),
+            );
+            color_row(
+                ctx,
+                ui,
+                Key::UI_SUCCESS,
+                nooksill_core::i18n::t("Running colour"),
+                nooksill_core::i18n::t("The dot marking a running app inside a group"),
             );
         },
     );
@@ -107,20 +132,78 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 nooksill_core::i18n::t("Opacity"),
                 " %",
             );
-            slider(
+            combo(
                 ctx,
                 ui,
-                Key::Blur,
-                nooksill_core::i18n::t("Frost blur strength"),
-                "",
+                Key::FROST_MODE,
+                nooksill_core::i18n::t("Frost implementation"),
+                FROST_MODE_OPTS,
             );
-            slider(
-                ctx,
+            note(
                 ui,
-                Key::GLOW_STRENGTH,
-                nooksill_core::i18n::t("Frost glow"),
-                " %",
+                nooksill_core::i18n::t(
+                    "How the blurred background reaches the window. Capture keeps every blur and edge setting.",
+                ),
             );
+            // The host backdrop is blurred by DWM, so our radius, glow and rim
+            // have nothing left to act on. Hiding them is the point: a slider
+            // that moves and changes nothing is worse than no slider.
+            if ctx.cfg.get_i32(Key::FROST_MODE) == 2 {
+                note(
+                    ui,
+                    nooksill_core::i18n::t(
+                        "The system supplies the blur, so frost blur, glow and glass edge no longer apply.",
+                    ),
+                );
+            } else {
+                slider(
+                    ctx,
+                    ui,
+                    Key::Blur,
+                    nooksill_core::i18n::t("Frost blur strength"),
+                    "",
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::GLOW_STRENGTH,
+                    nooksill_core::i18n::t("Frost glow"),
+                    " %",
+                );
+                combo(
+                    ctx,
+                    ui,
+                    Key::RIM_STYLE,
+                    nooksill_core::i18n::t("Glass edge"),
+                    RIM_OPTS,
+                );
+                // Only the custom style reads these three; a preset would make
+                // the sliders look effective while the preset kept overriding
+                // them.
+                if ctx.cfg.get_i32(Key::RIM_STYLE) == 3 {
+                    slider(
+                        ctx,
+                        ui,
+                        Key::RIM_WIDTH,
+                        nooksill_core::i18n::t("Edge width"),
+                        " pt",
+                    );
+                    slider(
+                        ctx,
+                        ui,
+                        Key::RIM_BEND,
+                        nooksill_core::i18n::t("Edge refraction"),
+                        " pt",
+                    );
+                    slider(
+                        ctx,
+                        ui,
+                        Key::RIM_DARK,
+                        nooksill_core::i18n::t("Edge shading"),
+                        " %",
+                    );
+                }
+            }
             slider(
                 ctx,
                 ui,
@@ -172,38 +255,19 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 nooksill_core::i18n::t("Context menu theme"),
                 MENU_THEME_OPTS,
             );
-        },
-    );
-
-    // Widget look reuses the shared card and slider layout.
-    card(
-        ctx,
-        ui,
-        nooksill_core::i18n::t("Widget appearance"),
-        nooksill_core::i18n::t(
-            "0 follows the bar. Card plate, radius and strip gap are independent.",
-        ),
-        |ctx, ui| {
             slider(
                 ctx,
                 ui,
-                Key::WIDGET_OPACITY,
-                nooksill_core::i18n::t("Card opacity"),
+                Key::MENU_OP,
+                nooksill_core::i18n::t("Context menu opacity"),
                 " %",
             );
             slider(
                 ctx,
                 ui,
-                Key::WIDGET_RADIUS,
-                nooksill_core::i18n::t("Card corner radius"),
-                " px",
-            );
-            slider(
-                ctx,
-                ui,
-                Key::WIDGET_GAP,
-                nooksill_core::i18n::t("Strip member gap"),
-                " px",
+                Key::MENU_BLUR,
+                nooksill_core::i18n::t("Context menu blur"),
+                " %",
             );
         },
     );

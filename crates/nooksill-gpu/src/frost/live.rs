@@ -172,25 +172,29 @@ pub(super) fn run(hwnd: isize, out: &Sender<FrostFrame>, waker: Waker, stop: &Re
     let mut probe = Probe::new();
     let mut prev: Option<Arc<Vec<u8>>> = None;
     let mut dims = (0u32, 0u32);
-    let mut interval = LIVE_INTERVAL;
+    let mut cad = cadence();
+    let mut interval = cad.idle;
     let mut next_full = Instant::now();
-    let mut last_full = Instant::now() - PROBE_FORCE_GAP;
+    let mut last_full = Instant::now() - cad.force_gap;
     let mut seq = 0u64;
 
     loop {
         let now = Instant::now();
+        // Re-read every tick so a settings change reaches the running thread
+        // instead of restarting it (ADR-080).
+        cad = cadence();
         // The probe runs every tick: it is the only way a sudden desktop
         // change is noticed at once.
         let hit = probe.as_mut().is_some_and(|p| p.changed(hwnd));
-        let force = now.duration_since(last_full) >= PROBE_FORCE_GAP;
-        let can_capture = now.duration_since(last_full) >= MIN_CAPTURE_GAP;
+        let force = now.duration_since(last_full) >= cad.force_gap;
+        let can_capture = now.duration_since(last_full) >= cad.min_gap;
         if now >= next_full || ((hit || force) && can_capture) {
             let started = Instant::now();
             last_full = now;
-            if let Ok(Some((bits, w, h))) = cap.capture_behind_pct(hwnd, CAPTURE_PCT) {
+            if let Ok(Some((bits, w, h))) = cap.capture_behind_pct(hwnd, cad.capture_pct) {
                 let same = dims == (w, h) && prev.as_deref().is_some_and(|p| p.as_slice() == bits);
                 if same {
-                    interval = (interval * 2).min(LIVE_IDLE_MAX);
+                    interval = (interval * 2).min(cad.idle_max);
                 } else {
                     let (x0, x1) = match prev.as_deref() {
                         Some(p) if dims == (w, h) => dirty_columns(p, bits, w as usize, h as usize),
@@ -204,7 +208,7 @@ pub(super) fn run(hwnd: isize, out: &Sender<FrostFrame>, waker: Waker, stop: &Re
                     dims = (w, h);
                     let snapshot = Arc::new(bits.to_vec());
                     prev = Some(snapshot.clone());
-                    interval = LIVE_ACTIVE;
+                    interval = cad.active;
                     if trace() {
                         report(seq, bits, w, h, started.elapsed(), diff);
                         seq += 1;
@@ -227,10 +231,10 @@ pub(super) fn run(hwnd: isize, out: &Sender<FrostFrame>, waker: Waker, stop: &Re
             next_full = last_full + interval;
         }
 
-        // Fixed 25 ms tick: the probe drives it, while the full capture is
+        // Fixed probe tick: it drives the loop, while the full capture is
         // throttled by `next_full`. `recv_timeout` doubles as the stop
         // signal, so the thread exits as soon as the panel closes.
-        match stop.recv_timeout(PROBE_INTERVAL) {
+        match stop.recv_timeout(cad.probe) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }

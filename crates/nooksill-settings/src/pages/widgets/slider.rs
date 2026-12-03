@@ -76,7 +76,9 @@ fn slider_line(ui: &mut Ui, label_id: egui::Id, value: &mut i32, lo: i32, hi: i3
 
     let vis = ui.visuals();
     let accent = vis.selection.stroke.color;
-    let p = (*value - lo) as f32 / (hi - lo) as f32;
+    // A stored value can sit outside the range after the range is narrowed, so
+    // the fill has to clamp too: an unclamped ratio paints past the rail end.
+    let p = ((*value - lo) as f32 / (hi - lo) as f32).clamp(0.0, 1.0);
     let active = resp.dragged() || resp.is_pointer_button_down_on();
 
     // Rail plus the filled portion in solid accent.
@@ -92,7 +94,7 @@ fn slider_line(ui: &mut Ui, label_id: egui::Id, value: &mut i32, lo: i32, hi: i3
     }
     // Knob grows while dragged or hovered, and a value bubble appears.
     let r = if active || resp.hovered() { 9.0 } else { 7.5 };
-    let cx = rail.left() + rail.width() * p.clamp(0.0, 1.0);
+    let cx = rail.left() + rail.width() * p;
     let knob = egui::pos2(cx, rail.center().y);
     ui.painter().circle_filled(knob, r, Color32::WHITE);
     ui.painter()

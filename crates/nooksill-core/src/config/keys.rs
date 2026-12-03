@@ -1,6 +1,7 @@
-//! `[Settings]` key table: enum variants, section ownership, ranges, defaults.
+//! `[Settings]` key table: enum variants, ranges, defaults.
 //!
-//! The table is the only key list; lookups live in `key_query`.
+//! The table is the only key list; lookups live in `key_query` and section
+//! ownership in `sections`.
 
 /// Keys of the `[Settings]` section. Enum order is the save order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -45,79 +46,6 @@ pub enum Key {
     /// Most of these are plain `int` values with no enum semantics, so the
     /// table-driven form keeps "add a key" down to one row.
     Numeric(u16),
-}
-
-/// Section of a numeric key, decided by name.
-///
-/// Exact name matches win over prefix rules because later keys span several
-/// semantic sections.
-pub(super) fn section_of_numeric(name: &str) -> &'static str {
-    match name {
-        // Widget strip: position, order, toggles, double-width mask.
-        "WSide" | "WOrder" | "WideMask" | "NotifyW" | "CtrlCenter" | "CcEnergy" | "CcHotspot"
-        | "ResMon" | "ToolW" | "ModeW" | "PanelDismiss" | "PanelPos" | "PanelPosOverride"
-        | "PanelBg" | "PreloadPanels" | "GlowStrength" => return "widgets",
-        // Launchpad.
-        "Launchpad" | "LpCols" | "LpRows" => return "widgets.launchpad",
-        // System integration: Explorer context menu, tray icon, auto update.
-        "PinMenu" | "TrayHide" | "UpdChk" | "UpdLast" => return "advanced",
-        // Updater switches.
-        "UpdChannel" | "UpdPrompt" | "UpdAuto" => return "advanced",
-        // Multi-window app mode.
-        "MultiMode" => return "behavior",
-        // Fan label colors, same group as `FanArc` / `FanGap`.
-        "FanBgL" | "FanBgD" | "FanFgL" | "FanFgD" | "FanDrag" => {
-            return "behavior.group";
-        }
-        // Top status bar: its switch and appearance params form their own section.
-        "StatusBar" | "SbFrost" | "SbOpacity" | "SbColor" | "SbRadius" | "SbHeight"
-        | "SbFollowSys" | "SbTopGap" | "SbMaxAvoid" | "SbFloat" | "SbSideGap" | "SbAutoHide" => {
-            return "widgets.statusbar"
-        }
-        // Tray widget and "merge all widgets into one capsule".
-        "TrayW" | "WMerge" => return "widgets",
-        // Launchpad frost.
-        "LpFrost" => return "widgets.launchpad",
-        // Settings frost, bar side padding, UI scale.
-        "UiFrost" | "HPad" | "UiScale" | "UiAccent" | "UiAccentDock" | "UiAccentDockIcons"
-        | "UiAccentCcIcons" | "FrostIllusion" => return "appearance",
-        // Frame pacing and sync.
-        "FrameCap" | "VSync" | "Msaa" | "GpuAccel" => return "performance",
-        // Updater.
-        "NetSecureDns" | "NetMirrorAll" | "UpdInterval" | "UpdMirror" => return "update",
-        // Network proxy: mode plus the address live in the update section.
-        "NetProxy" => return "update",
-        // Context menu frost.
-        "MenuFrost" => return "menu",
-        // Separator drag scaling.
-        "SepScale" => return "behavior",
-        _ => {}
-    }
-    if name.starts_with("Plate") {
-        "appearance.plate"
-    } else if name.starts_with("Smoke") {
-        // Ambient smoke has 11 keys; its own section keeps it out of `appearance`.
-        "effect.smoke"
-    } else if name.starts_with("Grad") || name.starts_with("BgColor") {
-        "appearance.background"
-    } else if name.starts_with("Refl") {
-        "appearance.reflect"
-    } else if name.starts_with("Clock") || name.starts_with("DateFmt") {
-        "widgets.clock"
-    } else if name.starts_with("Fan")
-        || name.starts_with("Group")
-        || name.starts_with("Grp")
-        || name == "MinStyle"
-    {
-        "behavior.group"
-    } else if name.starts_with("Mn") || name == "MenuTheme" {
-        "menu"
-    } else if name == "Browser" {
-        "advanced"
-    } else {
-        // Borders, separators, dots, click toggle, guardian.
-        "appearance"
-    }
 }
 
 /// Bare numeric keys: `(ini name, min, max, default, is bool, is length)`.
@@ -314,275 +242,69 @@ pub const NUMERIC_KEYS: &[(&str, i32, i32, i32, bool, bool)] = &[
     ("NetProxy", 0, 2, 0, false, false),
     // GpuAccel: 0 = CPU raster with one-shot frost and no smoke, 1 = GPU.
     ("GpuAccel", 0, 1, 0, true, false),
+    // RimStyle: 0 = light, 1 = standard, 2 = thick, 3 = custom.
+    ("RimStyle", 0, 3, 1, false, false),
+    // Custom rim: width and bend are whole logical points, dark is a percent.
+    ("RimWidth", 2, 16, 7, false, false),
+    ("RimBend", 0, 24, 10, false, false),
+    ("RimDark", 0, 60, 24, false, false),
+    // LabelStripExt: hide a short file suffix such as .exe in the hover name.
+    ("LabelStripExt", 0, 1, 1, true, false),
+    // Label font metrics are logical points consumed directly by egui.
+    ("LabelFontSize", 9, 24, 12, false, false),
+    ("LabelCorner", 0, 24, 9, false, false),
+    ("LabelPad", 4, 32, 12, false, false),
+    // Zero keeps the old unbounded width; a positive value elides with an ellipsis.
+    ("LabelMaxWidth", 0, 600, 0, false, false),
+    ("LabelOpacity", 0, 100, 89, false, false),
+    // PreviewMode: 0 = Windows-style thumbnails, 1 = window title list.
+    ("PreviewMode", 0, 1, 0, false, false),
+    // PreviewDelay: hover dwell before the preview opens, in milliseconds.
+    ("PreviewDelay", 0, 2000, 400, false, false),
+    // FrostMode: 0 = own screen capture, 1 = redirection-bitmap alpha,
+    // 2 = DWM host backdrop. Only mode 0 reads the seven timing keys below.
+    ("FrostMode", 0, 2, 0, false, false),
+    // Capture resolution as a percentage of the client area. Lower is cheaper
+    // and, past the blur, visually indistinguishable.
+    ("FrostCapturePct", 10, 100, 25, false, false),
+    // Capture cadence: active follow-up, first idle step, idle ceiling, probe
+    // tick, hard floor between captures, and the forced-capture fallback.
+    ("FrostActiveMs", 16, 500, 50, false, false),
+    ("FrostIdleMs", 50, 2000, 100, false, false),
+    ("FrostIdleMaxMs", 100, 5000, 800, false, false),
+    ("FrostProbeMs", 5, 200, 25, false, false),
+    ("FrostMinGapMs", 10, 500, 40, false, false),
+    ("FrostForceMs", 100, 3000, 300, false, false),
+    // Semantic colours, COLORREF. Kept separate from UiAccent on purpose: they
+    // carry meaning (danger, running) that must not follow the user's hue.
+    ("UiDanger", 0, 16777215, 4606694, false, false),
+    ("UiSuccess", 0, 16777215, 7915600, false, false),
+    // WidgetTheme: 0 = light, 1 = dark, 2 = follow the bar. Same encoding as
+    // PlateTheme / MenuTheme, so the popup panels can leave the bar's theme.
+    ("WidgetTheme", 0, 2, 2, false, false),
+    // TrayAppsLayout: 0 = list, 1 = grid.
+    ("TrayAppsLayout", 0, 1, 0, false, false),
+    // TrayListRows: list rows before scrolling; 0 shows every row.
+    ("TrayListRows", 0, 32, 16, false, false),
+    // TrayListOverflow: 0 = scroll, 1 = add another list column.
+    ("TrayListOverflow", 0, 1, 0, false, false),
+    // Folder popup defaults, matching upstream v2.9.0 `FolderGrid` / `Grid*`.
+    // `-1` for the two colours means "follow the theme".
+    ("FolderGrid", 0, 1, 0, true, false),
+    ("FolderHover", 0, 1, 1, true, false),
+    ("GridOp", 20, 100, 90, false, false),
+    ("GridRad", 0, 40, 22, false, true),
+    ("GridBlur", 0, 200, 100, false, false),
+    // Widget strip: fill colour per theme, own opacity, and the gap slider.
+    ("WFillD", -1, 16777215, -1, false, false),
+    ("WFillL", -1, 16777215, -1, false, false),
+    ("WOpOn", 0, 1, 0, true, false),
+    ("WOp", 20, 100, 60, false, false),
+    ("WDockGap", 0, 200, 100, false, false),
+    // Desktop and IME widgets.
+    ("DeskW", 0, 1, 0, true, false),
+    ("ImeW", 0, 1, 0, true, false),
+    // Context menu: its own opacity and blur factor (percent).
+    ("MenuOp", 20, 100, 96, false, false),
+    ("MenuBlur", 0, 100, 100, false, false),
 ];
-
-impl Key {
-    // Named constants for the table rows; the index is the row index in
-    // `NUMERIC_KEYS` and a test keeps the two in sync.
-
-    /// `PlateMode`
-    pub const PLATE_MODE: Key = Key::Numeric(0);
-    /// `PlateTheme`
-    pub const PLATE_THEME: Key = Key::Numeric(1);
-    /// `PlateOpacity`
-    pub const PLATE_OPACITY: Key = Key::Numeric(2);
-    /// `BgColor3`
-    pub const BG_COLOR3: Key = Key::Numeric(3);
-    /// `MenuTheme`
-    pub const MENU_THEME: Key = Key::Numeric(4);
-    /// `BorderColor`
-    pub const BORDER_COLOR: Key = Key::Numeric(5);
-    /// `BorderWidth`
-    pub const BORDER_WIDTH: Key = Key::Numeric(6);
-    /// `SepColor`
-    pub const SEP_COLOR: Key = Key::Numeric(7);
-    /// `DotColor`
-    pub const DOT_COLOR: Key = Key::Numeric(8);
-    /// `GradAngle`
-    pub const GRAD_ANGLE: Key = Key::Numeric(9);
-    /// `GradA1`
-    pub const GRAD_A1: Key = Key::Numeric(10);
-    /// `GradA2`
-    pub const GRAD_A2: Key = Key::Numeric(11);
-    /// `GradA3`
-    pub const GRAD_A3: Key = Key::Numeric(12);
-    /// `ClockShow`
-    pub const CLOCK_SHOW: Key = Key::Numeric(13);
-    /// `ClockColLight`
-    pub const CLOCK_COL_LIGHT: Key = Key::Numeric(14);
-    /// `ClockColDark`
-    pub const CLOCK_COL_DARK: Key = Key::Numeric(15);
-    /// `ReflSize`
-    pub const REFL_SIZE: Key = Key::Numeric(16);
-    /// `ReflGap`
-    pub const REFL_GAP: Key = Key::Numeric(17);
-    /// `ReflOpacity`
-    pub const REFL_OPACITY: Key = Key::Numeric(18);
-    /// `FanArc`
-    pub const FAN_ARC: Key = Key::Numeric(19);
-    /// `FanGap`
-    pub const FAN_GAP: Key = Key::Numeric(20);
-    /// `FanCut`
-    pub const FAN_CUT: Key = Key::Numeric(21);
-    /// `GroupFrost`
-    pub const GROUP_FROST: Key = Key::Numeric(22);
-    /// `GroupPos`
-    pub const GROUP_POS: Key = Key::Numeric(23);
-    /// `Guardian`
-    pub const GUARDIAN: Key = Key::Numeric(24);
-    /// `ClickToggle`
-    pub const CLICK_TOGGLE: Key = Key::Numeric(25);
-    /// `SepGap`
-    pub const SEP_GAP: Key = Key::Numeric(26);
-    /// `SepWidth`
-    pub const SEP_WIDTH: Key = Key::Numeric(27);
-    /// `ClockSec`
-    pub const CLOCK_SEC: Key = Key::Numeric(28);
-    /// `ClockWeek`
-    pub const CLOCK_WEEK: Key = Key::Numeric(29);
-    /// `DateFmt`
-    pub const DATE_FMT: Key = Key::Numeric(30);
-    /// `ClockOrder`
-    pub const CLOCK_ORDER: Key = Key::Numeric(31);
-    /// `ClockBoldT`
-    pub const CLOCK_BOLD_T: Key = Key::Numeric(32);
-    /// `ClockBoldD`
-    pub const CLOCK_BOLD_D: Key = Key::Numeric(33);
-    /// `Browser`
-    pub const BROWSER: Key = Key::Numeric(34);
-    /// `GrpOpacity`
-    pub const GRP_OPACITY: Key = Key::Numeric(35);
-    /// `GrpBg`
-    pub const GRP_BG: Key = Key::Numeric(36);
-    /// `MinStyle`
-    pub const MIN_STYLE: Key = Key::Numeric(37);
-    /// `MnAuto`
-    pub const MN_AUTO: Key = Key::Numeric(38);
-    /// `MnNotes`
-    pub const MN_NOTES: Key = Key::Numeric(39);
-    /// `MnAdd`
-    pub const MN_ADD: Key = Key::Numeric(40);
-    /// `Launchpad`
-    pub const LAUNCHPAD: Key = Key::Numeric(41);
-    /// `WSide`
-    pub const W_SIDE: Key = Key::Numeric(42);
-    /// `WOrder`
-    pub const W_ORDER: Key = Key::Numeric(43);
-    /// `NotifyW`
-    pub const NOTIFY_W: Key = Key::Numeric(44);
-    /// `FanBgL`
-    pub const FAN_BG_L: Key = Key::Numeric(45);
-    /// `FanBgD`
-    pub const FAN_BG_D: Key = Key::Numeric(46);
-    /// `FanFgL`
-    pub const FAN_FG_L: Key = Key::Numeric(47);
-    /// `FanFgD`
-    pub const FAN_FG_D: Key = Key::Numeric(48);
-    /// `PinMenu`
-    pub const PIN_MENU: Key = Key::Numeric(49);
-    /// `MultiMode`
-    pub const MULTI_MODE: Key = Key::Numeric(50);
-    /// `UpdChk`
-    pub const UPD_CHK: Key = Key::Numeric(51);
-    /// `UpdLast`
-    pub const UPD_LAST: Key = Key::Numeric(52);
-    /// `LpCols`
-    pub const LP_COLS: Key = Key::Numeric(53);
-    /// `LpRows`
-    pub const LP_ROWS: Key = Key::Numeric(54);
-    /// `FanDrag`
-    pub const FAN_DRAG: Key = Key::Numeric(55);
-    /// `TrayHide`
-    pub const TRAY_HIDE: Key = Key::Numeric(56);
-    /// `CtrlCenter`
-    pub const CTRL_CENTER: Key = Key::Numeric(57);
-    /// `CcEnergy`
-    pub const CC_ENERGY: Key = Key::Numeric(58);
-    /// `CcHotspot`
-    pub const CC_HOTSPOT: Key = Key::Numeric(59);
-    /// `ResMon`
-    pub const RES_MON: Key = Key::Numeric(60);
-    /// `ToolW`
-    pub const TOOL_W: Key = Key::Numeric(61);
-    /// `WideMask`
-    pub const WIDE_MASK: Key = Key::Numeric(62);
-    /// `ModeW`
-    pub const MODE_W: Key = Key::Numeric(63);
-    /// `HPad`
-    pub const HPAD: Key = Key::Numeric(64);
-    /// `UiFrost`
-    pub const UI_FROST: Key = Key::Numeric(65);
-    /// `LpFrost`
-    pub const LP_FROST: Key = Key::Numeric(66);
-    /// `TrayW`
-    pub const TRAY_W: Key = Key::Numeric(67);
-    /// `WMerge`
-    pub const W_MERGE: Key = Key::Numeric(68);
-    /// `StatusBar`
-    pub const STATUS_BAR: Key = Key::Numeric(69);
-    /// `SbFrost`
-    pub const SB_FROST: Key = Key::Numeric(70);
-    /// `SbOpacity`
-    pub const SB_OPACITY: Key = Key::Numeric(71);
-    /// `SbColor`
-    pub const SB_COLOR: Key = Key::Numeric(72);
-    /// `SbRadius`
-    pub const SB_RADIUS: Key = Key::Numeric(73);
-    /// `SbHeight`
-    pub const SB_HEIGHT: Key = Key::Numeric(74);
-    /// `SbFollowSys`
-    pub const SB_FOLLOW_SYS: Key = Key::Numeric(75);
-    /// `SbTopGap`
-    pub const SB_TOP_GAP: Key = Key::Numeric(76);
-    /// `SbMaxAvoid`
-    pub const SB_MAX_AVOID: Key = Key::Numeric(77);
-    /// `SbFloat`
-    pub const SB_FLOAT: Key = Key::Numeric(78);
-    /// `SbSideGap`
-    pub const SB_SIDE_GAP: Key = Key::Numeric(79);
-    /// `SbAutoHide`
-    pub const SB_AUTO_HIDE: Key = Key::Numeric(80);
-    /// `SepScale`
-    pub const SEP_SCALE: Key = Key::Numeric(81);
-    /// `MenuFrost`
-    pub const MENU_FROST: Key = Key::Numeric(82);
-
-    // Own keys, kept out of the sequence above: inserting one would shift
-    // every later constant silently. New keys are appended at the end.
-    /// `Smoke`
-    pub const SMOKE: Key = Key::Numeric(83);
-    /// `SmokeColor`
-    pub const SMOKE_COLOR: Key = Key::Numeric(84);
-    /// `SmokeColor2`
-    pub const SMOKE_COLOR2: Key = Key::Numeric(85);
-    /// `SmokeOpacity`
-    pub const SMOKE_OPACITY: Key = Key::Numeric(86);
-    /// `SmokeDensity`
-    pub const SMOKE_DENSITY: Key = Key::Numeric(87);
-    /// `SmokeSpeed`
-    pub const SMOKE_SPEED: Key = Key::Numeric(88);
-    /// `SmokeTone`
-    pub const SMOKE_TONE: Key = Key::Numeric(89);
-    /// `SmokeThick`
-    pub const SMOKE_THICK: Key = Key::Numeric(90);
-    /// `SmokeMouse`
-    pub const SMOKE_MOUSE: Key = Key::Numeric(91);
-    /// `SmokeReach`
-    pub const SMOKE_REACH: Key = Key::Numeric(92);
-    /// `SmokeClouds`
-    pub const SMOKE_CLOUDS: Key = Key::Numeric(93);
-    /// `PanelDismiss`
-    pub const PANEL_DISMISS: Key = Key::Numeric(94);
-    /// `UiScale`: settings window UI scale percent; 0 = follow system.
-    pub const UI_SCALE: Key = Key::Numeric(95);
-    /// `UiAccent`: UI accent color; -1 = follow the system accent.
-    pub const UI_ACCENT: Key = Key::Numeric(96);
-    /// `UiAccentDock`: sync the accent color to the dock.
-    pub const UI_ACCENT_DOCK: Key = Key::Numeric(97);
-    /// `FrameCap`: frame rate cap; 0 = unlimited.
-    pub const FRAME_CAP: Key = Key::Numeric(98);
-    /// `VSync`: align to the DWM refresh rate.
-    pub const VSYNC: Key = Key::Numeric(99);
-    /// `Msaa`: 0 = auto by window area, 1/2/4 = forced level.
-    pub const MSAA: Key = Key::Numeric(100);
-    /// `NetSecureDns`: verify system DNS over DoH during updates (default on).
-    pub const NET_SECURE_DNS: Key = Key::Numeric(103);
-    /// `NetMirrorAll`: wait for every mirror before picking one.
-    pub const NET_MIRROR_ALL: Key = Key::Numeric(104);
-    /// `HideDelay`: delay before hiding once the cursor leaves, in ms.
-    pub const HIDE_DELAY: Key = Key::Numeric(105);
-    /// `ShowDelay`: dwell time in the hot zone before showing again, in ms.
-    pub const SHOW_DELAY: Key = Key::Numeric(106);
-    /// `HideDelayMax`: hide delay while a foreground window is maximized, in ms.
-    pub const HIDE_DELAY_MAX: Key = Key::Numeric(107);
-    /// `ShowDelayMax`: show delay while a foreground window is maximized, in ms.
-    pub const SHOW_DELAY_MAX: Key = Key::Numeric(108);
-    /// `WidgetOpacity`: widget card opacity; 0 = follow the bar.
-    pub const WIDGET_OPACITY: Key = Key::Numeric(109);
-    /// `WidgetRadius`: widget card corner radius; 0 = follow the bar.
-    pub const WIDGET_RADIUS: Key = Key::Numeric(110);
-    /// `WidgetGap`: extra gap between widget strip members, in logical pixels.
-    pub const WIDGET_GAP: Key = Key::Numeric(111);
-    /// `WidgetBlur`: pop-up blur radius; 0 = follow the global `Blur`.
-    pub const WIDGET_BLUR: Key = Key::Numeric(112);
-    /// `PanelOpacity`: panel fill opacity; 0 = follow the frost.
-    pub const PANEL_OPACITY: Key = Key::Numeric(113);
-    /// `PanelOverlay`: panel overlay (haze) strength.
-    pub const PANEL_OVERLAY: Key = Key::Numeric(114);
-    /// `FrostIllusion`: experimental temporal reprojection blur; 0 = keep the
-    /// plain Gaussian.
-    pub const FROST_ILLUSION: Key = Key::Numeric(115);
-    /// `UpdChannel`: 0 = stable channel, 1 = beta channel.
-    pub const UPD_CHANNEL: Key = Key::Numeric(116);
-    /// `UpdPrompt`: show a centered update dialog on opening settings.
-    pub const UPD_PROMPT: Key = Key::Numeric(117);
-    /// `UpdAuto`: download silently and replace on the next launch.
-    pub const UPD_AUTO: Key = Key::Numeric(118);
-    /// `PanelPos`: default placement for widget panels.
-    pub const PANEL_POS: Key = Key::Numeric(119);
-    /// `PanelPosOverride`: per-panel placement, two bits each.
-    pub const PANEL_POS_OVERRIDE: Key = Key::Numeric(120);
-    /// `PanelBg`: background material for widget panels.
-    pub const PANEL_BG: Key = Key::Numeric(121);
-    /// `PreloadPanels`: build the popup windows at startup instead of first click.
-    pub const PRELOAD_PANELS: Key = Key::Numeric(122);
-    /// `GlowStrength`: soft-light overlay strength in percent.
-    pub const GLOW_STRENGTH: Key = Key::Numeric(123);
-    /// `HostLink`: inject Host Link apps into the launchpad.
-    pub const HOST_LINK_ENABLED: Key = Key::Numeric(124);
-    /// `HostLinkAutoScan`: rescan manifests on every launchpad open.
-    pub const HOST_LINK_AUTOSCAN: Key = Key::Numeric(125);
-    /// `UpdInterval`: automatic check interval in hours; 0 = 24 h.
-    pub const UPD_INTERVAL: Key = Key::Numeric(126);
-    /// `UpdMirror`: 0 = benchmark, 1 = built-in mirrors only, 2 = direct.
-    pub const UPD_MIRROR: Key = Key::Numeric(127);
-    /// `NetProxy`: 0 = follow system, 1 = custom, 2 = direct.
-    pub const NET_PROXY: Key = Key::Numeric(128);
-    /// `GpuAccel`: 0 = CPU raster, one-shot frost, no smoke; 1 = GPU path.
-    pub const GPU_ACCEL: Key = Key::Numeric(129);
-
-    /// `UiAccentDockIcons`: apply the accent color to dock icons.
-    pub const UI_ACCENT_DOCK_ICONS: Key = Key::Numeric(101);
-    /// `UiAccentCcIcons`: apply the accent color to control center tile icons.
-    pub const UI_ACCENT_CC_ICONS: Key = Key::Numeric(102);
-}

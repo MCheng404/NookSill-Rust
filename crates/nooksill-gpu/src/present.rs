@@ -18,6 +18,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::gpu::GpuError;
 
+mod alpha;
+pub mod hit;
+mod host;
+mod target;
+
+use target::Target;
+
 /// Reflection parameters. Coordinates and sizes are physical pixels, relative to
 /// the window's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +39,22 @@ pub struct Reflection {
     pub height: i32,
     /// Starting opacity, 0..1.
     pub opacity: f32,
+}
+
+/// Where the frosted material is allowed to appear, in physical pixels relative
+/// to the window's top-left corner.
+///
+/// Only the system-backdrop mode needs it: there the material is a visual that
+/// DWM fills, so it has to be told the silhouette. The other modes take their
+/// shape from the frame's own alpha and ignore this.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clip {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Corner radius in the same pixels; 0 leaves square corners.
+    pub radius: f32,
 }
 
 /// Flip the `src_h` rows starting at `src_top` into the `gap` rows below them,
@@ -84,6 +107,21 @@ pub struct LayeredPresenter {
     bits: *mut u8,
     width: i32,
     height: i32,
+    /// Which window surface the last present used, so the mode switch runs
+    /// once per window rather than once per frame.
+    surface: Target,
+    /// Hit coverage of the last presented frame, reused across frames so the
+    /// buffer is not reallocated every time.
+    mask: Vec<u64>,
+    /// Set when pixels changed after the coverage was taken.
+    mask_stale: bool,
+    /// Whether `mask` already describes the uploaded frame.
+    mask_ready: bool,
+    /// Composition tree for the host backdrop mode, built on first use and
+    /// dropped when the mode changes away or the window is hidden.
+    host: Option<host::HostTarget>,
+    /// Silhouette for the system-backdrop material; empty means whole window.
+    clips: Vec<Clip>,
 }
 
 impl std::fmt::Debug for LayeredPresenter {
@@ -146,6 +184,12 @@ impl LayeredPresenter {
             bits: bits as *mut u8,
             width,
             height,
+            surface: Target::default(),
+            mask: Vec::new(),
+            mask_stale: false,
+            mask_ready: false,
+            host: None,
+            clips: Vec::new(),
         })
     }
 
@@ -160,7 +204,15 @@ impl LayeredPresenter {
         // SAFETY: `bits` owns rows*row bytes; source and DIB rows are 4-byte
         // aligned (wgpu readback is 256-byte aligned per row).
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, row * rows) };
-        swap_rb_strided(dst, src, row, rows, src_stride);
+        // Coverage rides on the same pass, so the non-layered modes get a mask
+        // for this frame without a second walk over it. Only the reflection
+        // used to mark it stale, so every window without one kept the
+        // silhouette of its very first frame.
+        let words = (self.width as usize * rows).div_ceil(64);
+        self.mask.clear();
+        self.mask.resize(words, 0);
+        swap_rb_strided(dst, src, row, rows, src_stride, &mut self.mask);
+        self.mask_ready = true;
     }
 
     /// Debug helper: read one pixel from the DIB (BGRA).
@@ -190,11 +242,48 @@ impl LayeredPresenter {
         // every index into that range and breaks on out-of-range rows.
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h as usize * 4) };
         mirror_rows(dst, w, h, spec);
+        // The mirror writes alpha the upload never saw, so its coverage is no
+        // longer the frame's. Only the dock draws a reflection.
+        self.mask_stale = true;
     }
 
-    /// Hand the DIB to DWM. `x` / `y` are the window's top-left in screen
-    /// coordinates.
-    pub fn present(&self, hwnd: HWND, x: i32, y: i32) -> Result<(), GpuError> {
+    /// Hand the frame to DWM. `x` / `y` are the window's top-left in screen
+    /// coordinates, used only by the layered path: the other modes blit into a
+    /// window that the caller has already positioned with `SetWindowPos`.
+    pub fn present(&mut self, hwnd: HWND, x: i32, y: i32) -> Result<(), GpuError> {
+        let mode = crate::frost::mode();
+        self.surface.sync(hwnd, mode)?;
+        if mode == crate::frost::Mode::Capture {
+            // DWM hit-tests a layered window itself; a registered mask would
+            // only go stale and override the right answer.
+            hit::clear(hwnd);
+        } else {
+            let pixels = (self.width as usize) * (self.height as usize);
+            // Length is part of validity: the upload packs only for the size it
+            // saw, and the size can change before this present runs.
+            if self.mask_stale || !self.mask_ready || self.mask.len() != pixels.div_ceil(64) {
+                // SAFETY: `bits` holds width*height BGRA pixels here.
+                let frame = unsafe { std::slice::from_raw_parts(self.bits, pixels * 4) };
+                hit::pack(frame, pixels, &mut self.mask);
+                self.mask_stale = false;
+                self.mask_ready = true;
+            }
+            hit::publish(hwnd, self.width, self.height, &self.mask);
+        }
+        match mode {
+            crate::frost::Mode::RedirectionAlpha => {
+                self.host = None;
+                return alpha::blit(hwnd, self.dc, self.width, self.height);
+            }
+            crate::frost::Mode::HostBackdrop => {
+                return self.present_host(hwnd);
+            }
+            crate::frost::Mode::Capture => {
+                // Leaving the tree behind would keep owning the surface, and
+                // `UpdateLayeredWindow` would then have nothing to draw into.
+                self.host = None;
+            }
+        }
         let dst = POINT { x, y };
         let src = POINT { x: 0, y: 0 };
         let size = SIZE {
@@ -223,8 +312,44 @@ impl LayeredPresenter {
         .map_err(|_| GpuError::Win32("UpdateLayeredWindow"))
     }
 
+    /// Declare the material's silhouette for the system-backdrop mode.
+    ///
+    /// Called every frame, so it reuses the buffer instead of allocating.
+    pub fn set_material_clip(&mut self, clips: &[Clip]) {
+        self.clips.clear();
+        self.clips.extend_from_slice(clips);
+    }
+
+    /// Upload the DIB into the composition tree, building or resizing it first.
+    ///
+    /// The DIB stays the staging buffer: it is already premultiplied BGRA at the
+    /// right size, which is exactly what the drawing surface takes, so the host
+    /// backdrop changes the presenter and not the rendering pipeline.
+    fn present_host(&mut self, hwnd: HWND) -> Result<(), GpuError> {
+        let (w, h) = (self.width as u32, self.height as u32);
+        match self.host.as_mut() {
+            Some(target) => target.resize(w, h)?,
+            None => self.host = Some(host::attach(hwnd, w, h)?),
+        }
+        self.host
+            .as_mut()
+            .expect("host target ensured above")
+            .set_clips(&self.clips)?;
+        // SAFETY: `bits` holds width*height BGRA pixels for this presenter.
+        let frame =
+            unsafe { std::slice::from_raw_parts(self.bits, (w as usize) * (h as usize) * 4) };
+        self.host
+            .as_mut()
+            .expect("host target ensured above")
+            .upload(frame)
+    }
+
     /// Same as [`Self::present`], but declares `dirty` (DIB pixels) so DWM can
     /// skip uploading unchanged parts. `prcDirty` is a hint, not a contract.
+    ///
+    /// Layered path only: `prcDirty` is an `UpdateLayeredWindowIndirect` field
+    /// with no equivalent in the other modes, so this bypasses the mode switch
+    /// and must not be used as a general present entry point.
     pub fn present_dirty(&self, hwnd: HWND, x: i32, y: i32, dirty: RECT) -> Result<(), GpuError> {
         let dst = POINT { x, y };
         let src = POINT { x: 0, y: 0 };
@@ -269,26 +394,69 @@ fn swap_rb(dst: &mut [u32], src: &[u32]) {
     }
 }
 
-/// Swap R/B from padded source rows into a tightly packed destination.
+/// Swap R/B from padded source rows into a tightly packed destination, and
+/// record alpha coverage into `bits` in the same pass.
+///
+/// Coverage rides along because the upload already reads every pixel: a separate
+/// walk over the frame is memory bandwidth, not arithmetic. `bits` must hold
+/// `ceil(row/4*rows / 64)` words and is overwritten, not merged.
 /// Picks AVX2 when the CPU has it; the scalar path stays as reference.
-fn swap_rb_strided(dst: &mut [u8], src: &[u8], row: usize, rows: usize, stride: usize) {
+fn swap_rb_strided(
+    dst: &mut [u8],
+    src: &[u8],
+    row: usize,
+    rows: usize,
+    stride: usize,
+    bits: &mut [u64],
+) {
+    bits.fill(0);
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: AVX2 is present, and the slice lengths are the caller's contract.
-        unsafe { swap_rb_strided_avx2(dst, src, row, rows, stride) };
+        unsafe { swap_rb_strided_avx2(dst, src, row, rows, stride, bits) };
         return;
     }
-    swap_rb_strided_scalar(dst, src, row, rows, stride);
+    swap_rb_strided_scalar(dst, src, row, rows, stride, bits);
 }
 
-fn swap_rb_strided_scalar(dst: &mut [u8], src: &[u8], row: usize, rows: usize, stride: usize) {
+/// Append `n` low bits of `v` at bit offset `at`, spanning at most two words.
+#[inline]
+fn put_bits(bits: &mut [u64], at: usize, v: u64, n: u32) {
+    let (word, off) = (at / 64, (at % 64) as u32);
+    bits[word] |= v << off;
+    if off + n > 64 {
+        bits[word + 1] |= v >> (64 - off);
+    }
+}
+
+fn swap_rb_strided_scalar(
+    dst: &mut [u8],
+    src: &[u8],
+    row: usize,
+    rows: usize,
+    stride: usize,
+    bits: &mut [u64],
+) {
     let pixels = row / 4;
+    let (mut acc, mut held, mut at) = (0u64, 0u32, 0usize);
     for y in 0..rows {
         let s = &src[y * stride..y * stride + row];
         let d = &mut dst[y * row..(y + 1) * row];
         let s32 = unsafe { std::slice::from_raw_parts(s.as_ptr().cast::<u32>(), pixels) };
         let d32 = unsafe { std::slice::from_raw_parts_mut(d.as_mut_ptr().cast::<u32>(), pixels) };
         swap_rb(d32, s32);
+        for p in d32 {
+            acc |= u64::from(*p >> 24 != 0) << held;
+            held += 1;
+            if held == 64 {
+                put_bits(bits, at, acc, 64);
+                (acc, held, at) = (0, 0, at + 64);
+            }
+        }
+        if held > 0 {
+            put_bits(bits, at, acc, held);
+            (acc, held, at) = (0, 0, at + held as usize);
+        }
     }
 }
 
@@ -296,22 +464,33 @@ fn swap_rb_strided_scalar(dst: &mut [u8], src: &[u8], row: usize, rows: usize, s
 /// The pattern repeats every 16 bytes, so it fits one `vpshufb` per 128-bit lane.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn swap_rb_strided_avx2(dst: &mut [u8], src: &[u8], row: usize, rows: usize, stride: usize) {
+unsafe fn swap_rb_strided_avx2(
+    dst: &mut [u8],
+    src: &[u8],
+    row: usize,
+    rows: usize,
+    stride: usize,
+    bits: &mut [u64],
+) {
     use std::arch::x86_64::{
-        __m256i, _mm256_loadu_si256, _mm256_setr_epi8, _mm256_shuffle_epi8, _mm256_storeu_si256,
+        __m256i, _mm256_and_si256, _mm256_castsi256_ps, _mm256_cmpeq_epi32, _mm256_loadu_si256,
+        _mm256_movemask_ps, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_shuffle_epi8,
+        _mm256_storeu_si256,
     };
     let pixels = row / 4;
     let mask = _mm256_setr_epi8(
         2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15, 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11,
         14, 13, 12, 15,
     );
+    let alpha = _mm256_set1_epi32(0xFF00_0000u32 as i32);
+    let zero = _mm256_set1_epi32(0);
     // Rows narrower than one vector fall back to the scalar path.
     if pixels < 8 {
-        swap_rb_strided_scalar(dst, src, row, rows, stride);
+        swap_rb_strided_scalar(dst, src, row, rows, stride, bits);
         return;
     }
-    let mut y = 0;
-    while y < rows {
+    let (mut acc, mut held, mut at) = (0u64, 0u32, 0usize);
+    for y in 0..rows {
         let s = src[y * stride..y * stride + row].as_ptr();
         let d = dst[y * row..(y + 1) * row].as_mut_ptr();
         let mut i = 0;
@@ -319,21 +498,49 @@ unsafe fn swap_rb_strided_avx2(dst: &mut [u8], src: &[u8], row: usize, rows: usi
             let v = unsafe { _mm256_loadu_si256(s.add(i * 4).cast::<__m256i>()) };
             let r = _mm256_shuffle_epi8(v, mask);
             unsafe { _mm256_storeu_si256(d.add(i * 4).cast::<__m256i>(), r) };
+            // One bit per 32-bit lane: the lane is zero once alpha is gone.
+            let eq = _mm256_cmpeq_epi32(_mm256_and_si256(r, alpha), zero);
+            let clear = _mm256_movemask_ps(_mm256_castsi256_ps(eq));
+            acc |= u64::from((clear as u8) ^ 0xFF) << held;
+            held += 8;
+            if held == 64 {
+                put_bits(bits, at, acc, 64);
+                (acc, held, at) = (0, 0, at + 64);
+            }
             i += 8;
         }
-        if i < pixels {
-            // Overlapping store of the last full vector: cheaper than a scalar tail.
-            let j = pixels - 8;
-            let v = unsafe { _mm256_loadu_si256(s.add(j * 4).cast::<__m256i>()) };
-            let r = _mm256_shuffle_epi8(v, mask);
-            unsafe { _mm256_storeu_si256(d.add(j * 4).cast::<__m256i>(), r) };
+        // The tail cannot use the overlapping-store trick: it would count the
+        // re-stored pixels twice in the coverage.
+        while i < pixels {
+            let p = unsafe { s.add(i * 4).cast::<u32>().read_unaligned() };
+            let q = (p & 0xFF00_FF00) | ((p & 0x0000_00FF) << 16) | ((p & 0x00FF_0000) >> 16);
+            unsafe { d.add(i * 4).cast::<u32>().write_unaligned(q) };
+            acc |= u64::from(q >> 24 != 0) << held;
+            held += 1;
+            if held == 64 {
+                put_bits(bits, at, acc, 64);
+                (acc, held, at) = (0, 0, at + 64);
+            }
+            i += 1;
         }
-        y += 1;
+        // Flush at the row edge so the next row starts word-aligned: a row
+        // whose width is not a multiple of 8 would otherwise leave the vector
+        // groups straddling the accumulator and run `held` past 64.
+        if held > 0 {
+            put_bits(bits, at, acc, held);
+            (acc, held, at) = (0, 0, at + held as usize);
+        }
     }
 }
 
 impl Drop for LayeredPresenter {
     fn drop(&mut self) {
+        // The hit mask is keyed by window, so it has to go with the presenter:
+        // `release_dib` drops this while the window is hidden, and a stale mask
+        // would keep both the bits and the wrong click-through answer.
+        if let Some(hwnd) = self.surface.window() {
+            hit::clear(hwnd);
+        }
         unsafe {
             SelectObject(self.dc, self.old);
             let _ = DeleteObject(HGDIOBJ(self.bmp.0));
@@ -408,7 +615,7 @@ mod tests {
     }
 
     /// SIMD path must be bit-identical to the scalar reference, including
-    /// tails, the overlapping last vector and rows narrower than one vector.
+    /// tails, rows narrower than one vector, and the coverage bits both emit.
     #[test]
     fn simd_path_matches_scalar_for_every_width() {
         let rows = 3usize;
@@ -418,9 +625,18 @@ mod tests {
             let src: Vec<u8> = (0..stride * rows).map(|i| (i * 37 % 251) as u8).collect();
             let mut fast = vec![0u8; row * rows];
             let mut slow = vec![0u8; row * rows];
-            swap_rb_strided(&mut fast, &src, row, rows, stride);
-            swap_rb_strided_scalar(&mut slow, &src, row, rows, stride);
+            let words = (px * rows).div_ceil(64);
+            let mut fast_bits = vec![0u64; words];
+            let mut slow_bits = vec![0u64; words];
+            swap_rb_strided(&mut fast, &src, row, rows, stride, &mut fast_bits);
+            swap_rb_strided_scalar(&mut slow, &src, row, rows, stride, &mut slow_bits);
             assert_eq!(fast, slow, "{px}px wide");
+            assert_eq!(fast_bits, slow_bits, "{px}px wide coverage");
+            // Coverage must also agree with the standalone packer, which is
+            // what the reflection path still uses.
+            let mut want = Vec::new();
+            super::hit::pack(&fast, px * rows, &mut want);
+            assert_eq!(fast_bits, want, "{px}px wide vs hit::pack");
         }
     }
 
@@ -432,7 +648,8 @@ mod tests {
         let pixels = [0xAABB_CCDDu32, 0, 0x1122_3344u32, 0];
         let src: Vec<u8> = pixels.iter().flat_map(|p| p.to_ne_bytes()).collect();
         let mut dst = vec![0u8; row * 2];
-        swap_rb_strided(&mut dst, &src, row, 2, stride);
+        let mut bits = vec![0u64; 1];
+        swap_rb_strided(&mut dst, &src, row, 2, stride, &mut bits);
 
         let mut expected = vec![0u8; row * 2];
         let packed = [0xAABB_CCDDu32, 0x1122_3344u32];
@@ -475,8 +692,9 @@ mod tests {
         let old = t0.elapsed();
 
         let t1 = std::time::Instant::now();
+        let mut bits = vec![0u64; (W * H).div_ceil(64)];
         for _ in 0..REPS {
-            swap_rb_strided(&mut dst_new, &padded, row, H, stride);
+            swap_rb_strided(&mut dst_new, &padded, row, H, stride, &mut bits);
         }
         let new = t1.elapsed();
 

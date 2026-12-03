@@ -14,10 +14,12 @@
 //! arguments are order-free flags: `dark`, `tip`, `focus`, `q=<text>`,
 //! `accent=RRGGBB`, `feather=<px>`, `nodiscs`, `noroundrect`, `modal` (an
 //! available update, so the popup is shown), `beta` (select the beta channel),
-//! `gradient` (gradient bar material), `mirror` (icon reflection), `lib` (icon
-//! library preview with sample tiles), `ready`
+//! `gradient` (gradient bar material), `mirror` (icon reflection), `fold`
+//! (live preview collapsed), `lang=zh-TW` (UI language), `lib` (icon library
+//! preview with sample tiles), `ready`
 //! (a verified download, so the install popup is shown), `progress` (a
-//! download in flight), and a bare number to scale the UI.
+//! download in flight), `tall=<factor>` to stretch the window over a long page,
+//! and a bare number to scale the UI.
 //!
 //! Needs no window and no monitor, only a working DX12 adapter.
 
@@ -32,7 +34,6 @@ use nooksill_gpu::settings_win::{shell_with_frost, LOGICAL_SIZE};
 use nooksill_settings::{Outcome, Page, SettingsState};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    nooksill_core::i18n::configure("", nooksill_platform::locale::ui_language_id());
     let mut args = std::env::args().skip(1);
     let out_path = args.next().unwrap_or_else(|| "settings.bmp".to_owned());
     let page_name = args.next();
@@ -43,6 +44,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A tooltip is driven by hover or click, and an offscreen frame has no
     // pointer, so its state has to be set directly.
     let rest: Vec<String> = args.collect();
+    let lang = rest
+        .iter()
+        .find_map(|a| a.strip_prefix("lang="))
+        .unwrap_or("");
+    nooksill_core::i18n::configure(lang, nooksill_platform::locale::ui_language_id());
     let dark = rest.iter().any(|a| a == "dark");
     let tip = rest.iter().any(|a| a == "tip");
     let modal = rest.iter().any(|a| a == "modal");
@@ -52,6 +58,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ready = rest.iter().any(|a| a == "ready");
     let progress = rest.iter().any(|a| a == "progress");
     let lib = rest.iter().any(|a| a == "lib");
+    // Fold the live preview into its one-quarter strip to check the wash.
+    let fold = rest.iter().any(|a| a == "fold");
     // Focus is normally granted by a click, so request it from memory instead.
     let focus = rest.iter().any(|a| a == "focus");
     // A bare number is a percentage (150 -> 1.5). Fonts and every element scale
@@ -71,6 +79,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let (lw, lh) = LOGICAL_SIZE;
+    // `tall=<factor>` stretches the window so a long page fits in one shot;
+    // the cards lay out top-down, so extra height only reveals more rows.
+    let tall = rest
+        .iter()
+        .find_map(|a| a.strip_prefix("tall="))
+        .and_then(|v| v.parse::<f32>().ok())
+        .map_or(1.0, |v| v.clamp(1.0, 4.0));
+    let lh = lh * tall;
     let ppp = scale;
     let (w, h) = ((lw * ppp) as u32, (lh * ppp) as u32);
 
@@ -85,6 +101,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cfg = Config::defaults();
     let mut state = SettingsState {
         page,
+        preview_folded: fold,
+        preview_page: page,
         config_dir: r"C:\Users\you\AppData\Roaming\NookSill".to_owned(),
         monitors: vec!["DISPLAY1  1920×1080".to_owned()],
         adapters: vec!["AMD Radeon(TM) 610M".to_owned()],
@@ -197,24 +215,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // `NOOKSILL_SHOT_FROST=1` composites the panel over a fake wallpaper. Frost
-    // legibility only shows up against an unknown background, never on a solid
-    // one.
-    let frost = std::env::var("NOOKSILL_SHOT_FROST").is_ok();
-
-    // Time has to move: egui fades and slides overlays in using
-    // `RawInput::time`, so a frozen clock leaves the tooltip at a few percent
-    // opacity and halfway through its slide.
-    for t in [0.0_f64, 0.4] {
-        let _ = frame.render_rgba(&gpu, raw_input((w, h), ppp, t), |ui| {
-            shell_with_frost(ui, &mut state, &mut cfg, &mut out, frost)
-        })?;
-    }
-    // The third frame has the font atlas built and the animations settled.
-    let (pixels, _) = frame.render_rgba(&gpu, raw_input((w, h), ppp, 10.0), |ui| {
-        shell_with_frost(ui, &mut state, &mut cfg, &mut out, frost)
-    })?;
-
     // A bright-to-dark diagonal: a real desktop can be either, and the same
     // panel has to stay readable at both ends.
     let wallpaper = |x: u32, y: u32| -> [u8; 3] {
@@ -228,6 +228,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             [lerp(250.0, 22.0), lerp(238.0, 30.0), lerp(210.0, 44.0)]
         }
     };
+
+    // `NOOKSILL_SHOT_FROST=1` composites the panel over a fake wallpaper. Frost
+    // legibility only shows up against an unknown background, never on a solid
+    // one.
+    let frost = std::env::var("NOOKSILL_SHOT_FROST").is_ok();
+    // The same wallpaper also goes in as the frost layer, so the cards sample a
+    // real backdrop instead of falling back to their flat fill. The gradient is
+    // already smooth, which is what the convolution would have produced.
+    if frost {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b] = wallpaper(x, y);
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        frame.set_frost(egui::ColorImage::from_rgba_unmultiplied(
+            [w as usize, h as usize],
+            &rgba,
+        ));
+        frame.set_frost_whole_window(true);
+        frame.set_frost_corner(20.0);
+    }
+    let backdrop = frame.frost_backdrop();
+
+    // Time has to move: egui fades and slides overlays in using
+    // `RawInput::time`, so a frozen clock leaves the tooltip at a few percent
+    // opacity and halfway through its slide.
+    for t in [0.0_f64, 0.4] {
+        let _ = frame.render_rgba(&gpu, raw_input((w, h), ppp, t), |ui| {
+            shell_with_frost(ui, &mut state, &mut cfg, &mut out, backdrop)
+        })?;
+    }
+    // Fold only after the first frames settle: an edit on the opening frame
+    // would unfold again through the normal settings signal.
+    if fold {
+        state.preview_folded = true;
+    }
+    // The third frame has the font atlas built and the animations settled.
+    let (pixels, _) = frame.render_rgba(&gpu, raw_input((w, h), ppp, 10.0), |ui| {
+        shell_with_frost(ui, &mut state, &mut cfg, &mut out, backdrop)
+    })?;
     let base = if dark { [24, 25, 30] } else { [246, 247, 250] };
     bmp::write_bmp(&out_path, w, h, &pixels, |x, y| {
         if frost {

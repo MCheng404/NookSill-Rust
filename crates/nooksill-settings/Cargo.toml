@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "设置界面（egui）：纯 UI 逻辑，不依赖 wgpu，可用 kittest 无头测试"
+build = "build.rs"
 
 [dependencies]
 nooksill-core.workspace = true

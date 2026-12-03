@@ -31,6 +31,10 @@ pub enum WidgetKind {
     Focus,
     /// System tray; opens the Windows notification area.
     Tray,
+    /// Return to desktop; click toggles minimize-all and restore.
+    Desk,
+    /// Input method; right-click offers keyboard, emoji and layout list.
+    Ime,
 }
 
 impl WidgetKind {
@@ -45,6 +49,8 @@ impl WidgetKind {
             Self::Tool => 4,
             Self::Focus => 5,
             Self::Tray => 6,
+            Self::Desk => 7,
+            Self::Ime => 8,
         }
     }
 
@@ -56,7 +62,13 @@ impl WidgetKind {
     pub const fn is_implemented(self) -> bool {
         matches!(
             self,
-            Self::Clock | Self::Resource | Self::Tool | Self::CtrlCenter | Self::Tray
+            Self::Clock
+                | Self::Resource
+                | Self::Tool
+                | Self::CtrlCenter
+                | Self::Tray
+                | Self::Desk
+                | Self::Ime
         )
     }
 
@@ -71,6 +83,8 @@ impl WidgetKind {
             Self::Tool => cfg.get_i32(Key::TOOL_W) != 0,
             Self::Focus => cfg.get_i32(Key::MODE_W) != 0,
             Self::Tray => cfg.get_i32(Key::TRAY_W) != 0,
+            Self::Desk => cfg.get_i32(Key::DESK_W) != 0,
+            Self::Ime => cfg.get_i32(Key::IME_W) != 0,
         }
     }
 
@@ -95,6 +109,8 @@ impl WidgetKind {
             Self::Focus => (bar_h * 0.72) as i32,
             // Fixed width, no double-wide variant.
             Self::Tray => (bar_h * 0.72) as i32,
+            Self::Desk => (bar_h * 0.72) as i32,
+            Self::Ime => (bar_h * 0.72) as i32,
         }
     }
 }
@@ -106,7 +122,7 @@ impl WidgetKind {
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct WidgetStrip {
     /// Cards in strip order; `WOrder` only swaps clock and notify.
-    pub items: [Option<(WidgetKind, i32)>; 7],
+    pub items: [Option<(WidgetKind, i32)>; 9],
     /// Number of occupied entries in `items`.
     pub len: usize,
     /// Space the strip reserves: member widths plus gaps.
@@ -118,6 +134,10 @@ pub struct WidgetStrip {
     /// `build` and `left_of` must use the same value, otherwise the reserved
     /// space and the drawn positions drift apart.
     pub gap_extra: f32,
+    /// Gap between the bar and the first widget member, physical pixels.
+    ///
+    /// `WDockGap` scales the ordinary gap; `100` keeps the historical pitch.
+    pub bar_gap: f32,
 }
 
 impl WidgetStrip {
@@ -137,6 +157,8 @@ impl WidgetStrip {
                 WidgetKind::Tool,
                 WidgetKind::Focus,
                 WidgetKind::Tray,
+                WidgetKind::Desk,
+                WidgetKind::Ime,
             ]
         } else {
             [
@@ -147,12 +169,18 @@ impl WidgetStrip {
                 WidgetKind::Tool,
                 WidgetKind::Focus,
                 WidgetKind::Tray,
+                WidgetKind::Desk,
+                WidgetKind::Ime,
             ]
         };
 
         // `WidgetGap` is logical pixels in config, physical here.
         let gap_extra = units::scale(cfg.get_i32(Key::WIDGET_GAP).clamp(0, 24), dpi) as f32;
-        let mut items = [None; 7];
+        // `WDockGap` is a percentage of the same pitch, matching upstream v2.9.0.
+        let pitch = gap + gap_extra;
+        let pct = cfg.get_i32(Key::W_DOCK_GAP).clamp(0, 300) as f32 / 100.0;
+        let bar_gap = (pitch * pct).max(units::scale(2, dpi) as f32);
+        let mut items = [None; 9];
         let mut len = 0usize;
         let mut extra = 0.0f32;
         for kind in order {
@@ -166,7 +194,11 @@ impl WidgetStrip {
             };
             items[len] = Some((kind, w));
             len += 1;
-            extra += w as f32 + gap + gap_extra;
+            extra += w as f32 + pitch;
+        }
+        if len > 0 {
+            // The first gap is `bar_gap`; the loop above charged `pitch`.
+            extra += bar_gap - pitch;
         }
         Self {
             items,
@@ -174,6 +206,7 @@ impl WidgetStrip {
             extra,
             on_left: cfg.get_i32(Key::W_SIDE) != 0,
             gap_extra,
+            bar_gap,
         }
     }
 
@@ -202,7 +235,7 @@ impl WidgetStrip {
         let gap_w = gap + self.gap_extra;
         if self.on_left {
             // Lay out right-to-left from the bar's left edge.
-            let mut u = bar_l - gap_w;
+            let mut u = bar_l - self.bar_gap;
             for (j, slot) in self.items.iter().take(self.len).enumerate().rev() {
                 // `build` fills the first `len` slots but the fields are public;
                 // a hole must resolve to `None`, not panic the UI.
@@ -216,7 +249,7 @@ impl WidgetStrip {
             None
         } else {
             // Lay out left-to-right from the bar's right edge.
-            let mut u = bar_l + bar_w + gap_w;
+            let mut u = bar_l + bar_w + self.bar_gap;
             for (j, slot) in self.items.iter().take(self.len).enumerate() {
                 if j == i {
                     return Some(u);

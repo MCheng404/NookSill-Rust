@@ -139,6 +139,24 @@ fn palette(ctx: &mut Ctx<'_>, ui: &mut Ui, key: Key, current: [u8; 3]) {
     });
 }
 
+/// A plain colour key: swatch plus the shared palette, no follow-system branch.
+pub(crate) fn color_row(ctx: &mut Ctx<'_>, ui: &mut Ui, key: Key, label: &str, desc: &str) {
+    let rgb = rgb_of(ctx.cfg, key);
+    let was_open = ctx.state.color_edit == Some(key);
+    let mut open = was_open;
+    row(ui, ctx.state, label, desc, |ui, id| {
+        swatch(ui, rgb, id, &mut open);
+    });
+    store(ctx, key, rgb);
+    if open != was_open {
+        ctx.state.color_edit = if open { Some(key) } else { None };
+        ctx.state.color_hex = hex(rgb);
+    }
+    if open {
+        palette(ctx, ui, key, rgb);
+    }
+}
+
 /// Accent source: one pill switch, with a swatch for the custom branch.
 pub(crate) fn accent_row(ctx: &mut Ctx<'_>, ui: &mut Ui) {
     let key = Key::UI_ACCENT;

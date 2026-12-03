@@ -96,14 +96,36 @@ pub(crate) fn render_modal(
         .clamp(300.0, 470.0)
         .min(rect.width() - 24.0)
         .max(240.0);
-    // A short card has no detail line; keeping the height tied to the content
-    // avoids a large empty band under the actions.
-    let wanted: f32 = if modal.detail.is_empty() {
-        184.0
-    } else {
-        206.0
-    };
-    let h = wanted.min(rect.height() - 24.0).max(150.0);
+    // A short card has no detail line. The height follows the wrapped text
+    // rather than a constant: long copy or a large UI scale used to push the
+    // action row out of the card.
+    let text_color = ui.visuals().text_color();
+    let wrap = (w - 48.0).max(80.0);
+    let body = ui.painter().layout(
+        modal.body.clone(),
+        FontId::proportional(13.0),
+        text_color,
+        wrap,
+    );
+    // Title row, then the 8 px gap under it, then the body, then the gap above
+    // the actions; the vertical padding of `inner` is folded in below.
+    let mut content = 24.0 + 8.0 + body.size().y;
+    if !modal.detail.is_empty() {
+        let detail = ui.painter().layout(
+            modal.detail.clone(),
+            FontId::monospace(11.5),
+            text_color,
+            wrap,
+        );
+        content += 6.0 + detail.size().y;
+    }
+    content += 6.0;
+    if modal.suppress_key.is_some() {
+        content += 24.0 + 7.0;
+    }
+    // Action buttons are 30 px tall and sit on the bottom edge.
+    let wanted = content + 30.0 + 40.0;
+    let h = wanted.min((rect.height() - 24.0).max(150.0)).max(150.0);
     let panel = Rect::from_center_size(rect.center(), Vec2::new(w, h));
     let radius = CornerRadius::same(22);
     painter.rect_filled(

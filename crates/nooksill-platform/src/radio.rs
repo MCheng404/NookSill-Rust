@@ -5,10 +5,11 @@
 //! permission on first use. Location is read-only: Windows has no public API
 //! to flip it, so the tile reports the consent store and opens Settings.
 
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows::core::{Interface, GUID, PCWSTR};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::NetworkManagement::WiFi::{
     dot11_radio_state_off, dot11_radio_state_on, WlanCloseHandle, WlanEnumInterfaces,
     WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WlanSetInterface,
@@ -16,6 +17,7 @@ use windows::Win32::NetworkManagement::WiFi::{
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows_collections::IVectorView;
 use windows_future::{AsyncStatus, IAsyncInfo, IAsyncOperation};
 
@@ -28,6 +30,104 @@ pub struct WifiState {
     pub ssid: Option<String>,
     /// 0..100 signal quality, `None` when not connected.
     pub signal: Option<u8>,
+}
+
+/// Control-centre tile state read in one batch on the worker thread.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub wifi: Option<WifiState>,
+    pub bt_on: Option<bool>,
+    pub location_on: Option<bool>,
+}
+
+/// Delayed radio work. The WinRT calls may take seconds and must not run on
+/// the panel's UI thread.
+#[derive(Copy, Clone, Debug)]
+pub enum Command {
+    Snapshot,
+    Wifi(bool),
+    Bluetooth(bool),
+}
+
+/// Result slot shared with the UI thread; the newest sequence wins.
+pub type Latest = Arc<Mutex<Option<(u64, Snapshot)>>>;
+
+/// Wake code for the control-centre window. `WM_APP+1..3` belong to the dock.
+pub const WM_APP_RADIO: u32 = WM_APP + 4;
+
+struct Job {
+    command: Command,
+    target: isize,
+    seq: u64,
+    latest: Latest,
+}
+
+static WORKER: OnceLock<Mutex<Option<mpsc::Sender<Job>>>> = OnceLock::new();
+
+/// Queues a radio command and returns whether the worker accepted it.
+///
+/// The caller posts no work itself: the worker writes `latest` and posts
+/// [`WM_APP_RADIO`] to `target` once the snapshot is ready.
+#[must_use]
+pub fn submit(command: Command, target: isize, seq: u64, latest: Latest) -> bool {
+    let lock = WORKER.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        let (tx, rx) = mpsc::channel();
+        *guard = Some(tx);
+        if std::thread::Builder::new()
+            .name("nooksill-radio".to_owned())
+            .spawn(move || worker_loop(rx))
+            .is_err()
+        {
+            *guard = None;
+            return false;
+        }
+    }
+    guard.as_ref().is_some_and(|tx| {
+        tx.send(Job {
+            command,
+            target,
+            seq,
+            latest,
+        })
+        .is_ok()
+    })
+}
+
+fn worker_loop(rx: mpsc::Receiver<Job>) {
+    winrt_init();
+    for job in rx {
+        let snapshot = match job.command {
+            Command::Snapshot => snapshot(),
+            Command::Wifi(on) => {
+                let _ = set_wifi(on);
+                snapshot()
+            }
+            Command::Bluetooth(on) => {
+                let _ = set_bluetooth(on);
+                snapshot()
+            }
+        };
+        if let Ok(mut slot) = job.latest.lock() {
+            if slot.as_ref().is_none_or(|(old, _)| job.seq >= *old) {
+                *slot = Some((job.seq, snapshot));
+            }
+        }
+        // SAFETY: the target is a window handle owned by the calling process.
+        unsafe {
+            let target = HWND(job.target as *mut core::ffi::c_void);
+            let _ = PostMessageW(Some(target), WM_APP_RADIO, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn snapshot() -> Snapshot {
+    Snapshot {
+        wifi: wifi_state(),
+        bt_on: bluetooth_state(),
+        location_on: location_state(),
+    }
 }
 
 /// One WLAN client handle; closed on drop.
@@ -242,15 +342,11 @@ fn bluetooth_radio() -> Option<Radio> {
 }
 
 fn winrt_init() {
-    use std::sync::OnceLock;
-    static INIT: OnceLock<()> = OnceLock::new();
-    INIT.get_or_init(|| {
-        // SAFETY: MTA init is idempotent; an already-initialized thread
-        // returns an error that is expected and ignored.
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
-    });
+    // COM apartments are per-thread; call on the thread that touches WinRT.
+    // An already-initialized thread returns an error that is expected here.
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
 }
 
 /// Blocks on a WinRT operation. The callers are UI-thread probes, so a bounded

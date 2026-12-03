@@ -47,6 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // use, so the difference the bar must make is visible in one command.
     let frost_arg = args.next().unwrap_or_default();
     let show_frost = frost_arg == "frost" || frost_arg == "frostsheet";
+    // Optional glass edge tier: 0 light, 1 standard, 2 thick, 3 custom.
+    let rim_arg = args.next().unwrap_or_default();
     let ppp = 1.25_f32;
 
     let mut cfg = Config::defaults();
@@ -75,6 +77,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.border = true;
     cfg.theme = nooksill_core::config::DockTheme::Dark;
     cfg.mode = nooksill_core::config::DockMode::Always;
+    if let Ok(tier) = rim_arg.parse::<i32>() {
+        cfg.apply_i32(Key::RIM_STYLE, tier);
+    }
+    // Go through the real prefs sync so the probe covers `rim_from_cfg` too,
+    // not just the rim constants.
+    nooksill_gpu::widgets::style::sync_prefs(&cfg);
+    nooksill_gpu::widgets::style::sync_accent(&cfg, 0);
 
     // Names drive the first-letter icons; the paths only need to look real.
     let items: Vec<DockItem> = [

@@ -61,6 +61,7 @@ impl Config {
             plugin_enabled: String::new(),
             plugin_base: String::new(),
             proxy: String::new(),
+            raise_above: default_raise_above(),
             runtime_accent: None,
             runtime_icon_accent: None,
         }
@@ -218,6 +219,18 @@ impl Config {
         }
     }
 
+    /// Resolve the popup panel theme. Same encoding as `PlateTheme` /
+    /// `MenuTheme`: 0 light, 1 dark, anything else follows the bar, which keeps
+    /// the panels' historical behaviour as the default.
+    #[must_use]
+    pub fn widget_is_dark(&self, system_dark: bool) -> bool {
+        match self.get_i32(Key::WIDGET_THEME) {
+            0 => false,
+            1 => true,
+            _ => self.dock_is_dark(system_dark),
+        }
+    }
+
     /// Whether the frosted background is on (`BgMode == 2`).
     #[must_use]
     pub fn frost_enabled(&self) -> bool {
@@ -229,6 +242,24 @@ impl Config {
     pub fn scan_enabled(&self) -> bool {
         self.dots || self.show_running
     }
+
+    /// Clamp `[Misc] RaiseAbove`: semicolon list of visible substrings.
+    ///
+    /// The list is matched against exe file names, so path separators and
+    /// control characters are pointless; the length bound keeps a bad ini
+    /// from turning into a huge comparison every foreground change.
+    #[must_use]
+    pub fn sanitize_raise_above(raw: &str) -> String {
+        raw.chars()
+            .filter(|c| !c.is_control() && *c != '|' && *c != '\r' && *c != '\n')
+            .take(96)
+            .collect()
+    }
+}
+
+/// Upstream default: the MyDesktop desktop-partition tool.
+fn default_raise_above() -> String {
+    "MyDesktop".to_owned()
 }
 
 impl Default for Config {

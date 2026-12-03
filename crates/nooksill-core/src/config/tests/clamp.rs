@@ -31,6 +31,11 @@ fn hostile_values_are_clamped() {
         (Key::SEP_GAP, -5),
         (Key::GRAD_ANGLE, i32::MAX),
         (Key::BROWSER, 77),
+        (Key::LABEL_FONT_SIZE, i32::MAX),
+        (Key::LABEL_CORNER, -3),
+        (Key::LABEL_PAD, i32::MIN),
+        (Key::LABEL_MAX_WIDTH, i32::MAX),
+        (Key::LABEL_OPACITY, 999),
     ] {
         c.apply_i32(key, evil);
         let got = c.get_i32(key);

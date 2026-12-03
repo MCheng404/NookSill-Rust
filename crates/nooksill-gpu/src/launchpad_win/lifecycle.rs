@@ -91,11 +91,13 @@ impl LaunchpadWindow {
             loader: IconLoader::spawn(Waker::new(hwnd), Some(gpu)).ok(),
             ime: Ime::new(),
             menu: None,
+            menu_sel: None,
             menu_at: (0.0, 0.0),
             sel: None,
             cat: 0,
             renaming: None,
             rename_buf: String::new(),
+            rename_cur: 0,
             cmds: Vec::new(),
             visible: false,
             dark,
@@ -211,8 +213,7 @@ impl LaunchpadWindow {
         self.sel = None;
         self.cat = 0;
         self.menu = None;
-        self.renaming = None;
-        self.rename_buf.clear();
+        self.end_rename();
         self.next_repaint = Instant::now();
     }
 
@@ -266,5 +267,16 @@ impl LaunchpadWindow {
     #[must_use]
     pub fn due(&self) -> bool {
         self.visible && self.next_repaint <= Instant::now()
+    }
+
+    /// Follows `WidgetTheme`, which can change while the panel is alive.
+    /// Returns whether the theme actually flipped.
+    pub fn set_dark(&mut self, dark: bool) -> bool {
+        if self.dark == dark {
+            return false;
+        }
+        self.dark = dark;
+        self.next_repaint = Instant::now();
+        true
     }
 }

@@ -3,17 +3,37 @@
 use super::motion::magnet_offset;
 use super::*;
 
+/// Card tint, painted by the frame or by hand over a glass slice.
+///
+/// The flat tint is 215/255, which over a backdrop slice leaves only 1-3 levels
+/// of difference - measured, and indistinguishable from no glass at all. The
+/// glass variant drops to 170/160 instead; the host hands over an already washed
+/// surface, so the card keeps its contrast range and the weak row labels stay
+/// readable at the bright end of a wallpaper.
+fn card_fill(dark: bool, glass: bool) -> Color32 {
+    match (dark, glass) {
+        (true, true) => Color32::from_rgba_unmultiplied(33, 34, 40, 170),
+        (false, true) => Color32::from_rgba_unmultiplied(255, 255, 255, 160),
+        (true, false) => palette::dark_card(),
+        (false, false) => palette::light_card(),
+    }
+}
+
 /// Card frame: translucent fill, large radius, soft shadow, 1 px hairline.
 ///
 /// A translucent fill lets the blur through but dissolves the edge, so the
 /// stroke draws the boundary while the shadow keeps the card floating.
-fn card_frame(ui: &Ui) -> egui::Frame {
+///
+/// With `glass`, the fill is left out: the backdrop slice and the tint are
+/// painted inside the frame instead, because a frame fill would sit under the
+/// slice and hide it.
+fn card_frame(ui: &Ui, glass: bool) -> egui::Frame {
     let dark = ui.visuals().dark_mode;
     egui::Frame::new()
-        .fill(if dark {
-            palette::dark_card()
+        .fill(if glass {
+            Color32::TRANSPARENT
         } else {
-            palette::light_card()
+            card_fill(dark, false)
         })
         .stroke(egui::Stroke::new(
             1.0,
@@ -71,22 +91,35 @@ pub(crate) fn card<R>(
     );
     // Cards must always span the full width: a `Frame` shrinks to its content,
     // so a card holding one short label would collapse into a small block.
-    let frame = card_frame(&card_ui);
+    let glass = ctx.glass;
+    let dark = card_ui.visuals().dark_mode;
+    let frame = card_frame(&card_ui, glass.is_some());
     let inner = frame
         .show(&mut card_ui, |ui| {
+            let card_rect = base.translate(off);
+            if let Some(g) = glass {
+                g(ui.painter(), card_rect, 18.0);
+                ui.painter().rect_filled(
+                    card_rect,
+                    egui::CornerRadius::same(18),
+                    card_fill(dark, true),
+                );
+            }
             // Keep the card's single fill from reading as flat acrylic. Use
             // the card's own rect: the frame child's clip rect is the scroll
             // viewport and would spill the glow over the navigation column.
             crate::glow::paint(
                 ui,
-                base.translate(off),
+                card_rect,
                 18.0,
                 ctx.state.glow,
                 ctx.cfg.get_i32(nooksill_core::config::Key::GLOW_STRENGTH),
             );
             ui.set_min_width(ui.available_width());
-            ui.strong(title);
-            if !note.is_empty() {
+            ui.label(RichText::new(title).size(14.5).strong());
+            // A card repeating the page subtitle adds noise and pushes the
+            // first control down; the header already carries that sentence.
+            if !note.is_empty() && note != ctx.state.page.subtitle() {
                 ui.label(RichText::new(note).small().weak());
             }
             ui.add_space(6.0);
@@ -105,4 +138,18 @@ pub(crate) fn card<R>(
     // gaps inside a card.
     ui.add_space(CARD_GAP);
     inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The flat tint is opaque enough to swallow the backdrop slice, so the
+    /// glass variant must stay lighter or the feature is invisible.
+    #[test]
+    fn a_glass_card_is_lighter_than_a_flat_card() {
+        for dark in [true, false] {
+            assert!(card_fill(dark, true).a() < card_fill(dark, false).a());
+        }
+    }
 }

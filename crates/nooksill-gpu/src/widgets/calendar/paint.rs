@@ -5,31 +5,88 @@ use super::*;
 /// English weekday names; the Chinese names come from core::calendar.
 const WEEKDAY_EN: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/// Relaxed layout: one source for both painting and the fit test below.
+/// One source for both painting and the fit test below.
 const SIDE_PAD: f32 = 18.0;
-const TOP_PAD: f32 = 18.0;
-const NAV_H: f32 = 36.0;
-const HEAD_GAP: f32 = 14.0;
-const HEAD_H: f32 = 32.0;
-const CELL_H: f32 = 54.0;
+const TOP_PAD: f32 = 16.0;
+const NAV_H: f32 = 34.0;
+const HEAD_GAP: f32 = 10.0;
+/// Inner padding of the glass frame that wraps the whole date block.
+const GRID_PAD: f32 = 8.0;
+const HEAD_H: f32 = 24.0;
+const CELL_H: f32 = 46.0;
 const INFO_GAP: f32 = 12.0;
-const LINE_H: f32 = 26.0;
-const INFO_TOP: f32 = 12.0;
+const INFO_TOP: f32 = 10.0;
+const LINE_H: f32 = 22.0;
 
 const FONT_NAV: f32 = 15.0;
-const FONT_TODAY: f32 = 14.0;
-const FONT_WEEKDAY: f32 = 12.0;
-const FONT_DAY: f32 = 16.0;
-const FONT_SUB: f32 = 10.5;
-const FONT_INFO: f32 = 13.0;
+const FONT_TODAY: f32 = 13.0;
+const FONT_WEEKDAY: f32 = 11.5;
+const FONT_DAY: f32 = 15.5;
+const FONT_SUB: f32 = 10.0;
+const FONT_INFO: f32 = 12.5;
 
-/// Paints navigation, weekday header, grid and the selected day's details.
+const BW: f32 = 26.0;
+const TODAY_W: f32 = 52.0;
+const FRAME_R: f32 = 14.0;
+/// Half-width reserved for the year/month title, so the arrows flanking it
+/// never touch the glyphs in either language.
+const TITLE_HALF: f32 = 48.0;
+
+/// A day already gone by.
 ///
-/// Everything is positioned explicitly. Returns the frame's hit rects.
+/// Scoped to the month on screen and only when that is the current month:
+/// paging back must not grey out a whole month, and the neighbouring-month
+/// cells that pad the grid keep their own faint tone instead.
+fn is_past(c: &calendar::DayCell, state: &CalendarState, today: (i32, u32, u32)) -> bool {
+    c.in_month
+        && (state.year, state.month) == (today.0, today.1)
+        && (c.year, c.month, c.day) < today
+}
+
+/// Neutral grey for those days: desaturated rather than merely dimmed, so it
+/// reads as "spent" next to the weekend red and the accent disc.
+fn past_ink(style: &PanelStyle) -> Color32 {
+    grey(style, 170)
+}
+
+/// The padding cells that belong to the neighbouring months.
+///
+/// Dimmer than a spent day: `style.faint()` is lighter than `ink_sub()` in dark
+/// mode, which made last month's trailing days shout louder than this month's
+/// past ones. The order is today, then upcoming, then spent, then padding.
+fn pad_ink(style: &PanelStyle) -> Color32 {
+    grey(style, 96)
+}
+
+fn grey(style: &PanelStyle, alpha: u8) -> Color32 {
+    let c = style.ink_sub();
+    let g = ((u16::from(c.r()) + u16::from(c.g()) + u16::from(c.b())) / 3) as u8;
+    Color32::from_rgba_unmultiplied(g, g, g, alpha)
+}
+
+/// The year and month as one title. Chinese uses the two existing catalogue
+/// keys; English uses ISO year-month, which needs no new key and is short
+/// enough to sit between the arrows.
+fn title(state: &CalendarState) -> String {
+    let y = state.year.to_string();
+    let m = state.month.to_string();
+    if nooksill_core::i18n::language() == nooksill_core::i18n::Language::En {
+        format!("{:04}-{:02}", state.year, state.month)
+    } else {
+        format!(
+            "{}{}",
+            nooksill_core::i18n::fmt("Year {0}", &[y.as_str()]),
+            nooksill_core::i18n::fmt("Month {0}", &[m.as_str()]),
+        )
+    }
+}
+
+/// Paints one compact navigation row, the framed date block and three detail
+/// lines. Everything is positioned explicitly. Returns the frame's hit rects.
 pub(super) fn draw_panel(
     ui: &mut egui::Ui,
     dark: bool,
-    frosted: bool,
+    backdrop: Option<crate::frost::Backdrop>,
     state: &CalendarState,
     today: (i32, u32, u32),
     hover: Option<Hit>,
@@ -37,87 +94,84 @@ pub(super) fn draw_panel(
     let rect = ui.max_rect();
     let painter = ui.painter().clone();
 
-    // Shared panel style: base fill, overlay, hairline, three text tiers.
-    let style = PanelStyle::current(dark, frosted);
+    let style = PanelStyle::current(dark, backdrop.is_some());
     style.paint_frame(&painter, rect);
-    let (tc, sub, faded) = (style.ink(), style.ink_sub(), style.faint());
-    let accent = ui.visuals().selection.bg_fill;
-    let red = Color32::from_rgba_unmultiplied(230, 74, 70, 255);
-    let hover_bg = style.card_hover();
+    let (tc, sub) = (style.ink(), style.ink_sub());
+    let accent = crate::widgets::style::accent().unwrap_or(ui.visuals().selection.bg_fill);
+    let red = crate::widgets::style::danger();
     let line_c = style.line();
+    let past = past_ink(&style);
+    let faded = pad_ink(&style);
 
-    // Layout baseline, all values from `CalDraw`'s `Sc` numbers.
     let x0 = rect.left() + PM + SIDE_PAD;
     let y0 = rect.top() + PM + TOP_PAD;
     let cw = PANEL_W - 2.0 * PM - 2.0 * SIDE_PAD;
-    let bw = 32.0_f32;
-    let nav_h = NAV_H;
-
     let mut hits = Hits::default();
 
-    // Navigation row: year < >, month < >, Today.
+    // One centred group: year pair, month pair, title between them. Today sits
+    // alone at the right edge.
+    let cx = x0 + cw * 0.5;
     let nx = [
-        x0,
-        x0 + bw + 62.0,
-        x0 + 132.0,
-        x0 + 132.0 + bw + 48.0,
-        x0 + cw - 58.0,
+        cx - TITLE_HALF - 6.0 - 2.0 * BW - 2.0,
+        cx + TITLE_HALF + 6.0 + BW + 2.0,
+        cx - TITLE_HALF - 6.0 - BW,
+        cx + TITLE_HALF + 6.0,
+        x0 + cw - TODAY_W,
     ];
-    let nw = [bw, bw, bw, bw, 58.0];
+    let nw = [BW, BW, BW, BW, TODAY_W];
     for i in 0..5 {
-        hits.nav[i] = EguiRect::from_min_size(egui::pos2(nx[i], y0), egui::vec2(nw[i], nav_h));
-        // Only Today keeps a permanent fill; arrows fill on hover only.
+        hits.nav[i] = EguiRect::from_min_size(egui::pos2(nx[i], y0), egui::vec2(nw[i], NAV_H));
         if i == 4 {
-            let on = matches!(hover, Some(Hit::Nav(4)));
-            painter.rect_filled(
-                hits.nav[i],
-                PanelStyle::pill(nav_h),
-                if on {
-                    accent
-                } else {
-                    // Theme color at 8..10% alpha.
-                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46)
-                },
-            );
+            if matches!(hover, Some(Hit::Nav(4))) {
+                style.paint_glass_accent(&painter, hits.nav[i], NAV_H * 0.5, backdrop, accent);
+            } else {
+                style.paint_glass(&painter, hits.nav[i], NAV_H * 0.5, backdrop, false);
+                painter.rect_filled(
+                    hits.nav[i],
+                    PanelStyle::pill(NAV_H),
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46),
+                );
+            }
         } else if matches!(hover, Some(Hit::Nav(j)) if j == i) {
-            painter.rect_filled(hits.nav[i], PanelStyle::pill(nav_h), hover_bg);
+            style.paint_glass(&painter, hits.nav[i], NAV_H * 0.5, backdrop, true);
         }
     }
 
-    // Arrows are drawn as segments, not "<" glyphs: the bundled font may
-    // lack those code points.
+    // Chevrons as segments, not glyphs: the bundled font may lack them. A double
+    // chevron steps the year, a single one the month.
     for (idx, left) in [(0_usize, nx[0]), (1, nx[1]), (2, nx[2]), (3, nx[3])] {
-        let cx = left + bw * 0.5;
-        let cy = y0 + nav_h * 0.5;
+        let ccx = left + BW * 0.5;
+        let ccy = y0 + NAV_H * 0.5;
         let dir = if idx % 2 == 0 { -1.0 } else { 1.0 };
-        let stroke = Stroke::new(1.8, tc);
-        painter.line_segment(
-            [
-                egui::pos2(cx - dir * 3.0, cy - 5.0),
-                egui::pos2(cx + dir * 3.0, cy),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                egui::pos2(cx + dir * 3.0, cy),
-                egui::pos2(cx - dir * 3.0, cy + 5.0),
-            ],
-            stroke,
-        );
+        let stroke = Stroke::new(1.7, tc);
+        let passes = if idx < 2 { 2 } else { 1 };
+        for p in 0..passes {
+            let off = if passes == 2 {
+                (p as f32 - 0.5) * 5.0
+            } else {
+                0.0
+            };
+            painter.line_segment(
+                [
+                    egui::pos2(ccx - dir * 2.5 + off, ccy - 4.5),
+                    egui::pos2(ccx + dir * 2.5 + off, ccy),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(ccx + dir * 2.5 + off, ccy),
+                    egui::pos2(ccx - dir * 2.5 + off, ccy + 4.5),
+                ],
+                stroke,
+            );
+        }
     }
 
     painter.text(
-        egui::pos2(nx[0] + bw + 31.0, y0 + nav_h * 0.5),
+        egui::pos2(cx, y0 + NAV_H * 0.5),
         Align2::CENTER_CENTER,
-        nooksill_core::i18n::fmt("Year {0}", &[(state.year).to_string().as_str()]),
-        FontId::proportional(FONT_NAV),
-        tc,
-    );
-    painter.text(
-        egui::pos2(nx[2] + bw + 24.0, y0 + nav_h * 0.5),
-        Align2::CENTER_CENTER,
-        nooksill_core::i18n::fmt("Month {0}", &[(state.month).to_string().as_str()]),
+        title(state),
         FontId::proportional(FONT_NAV),
         tc,
     );
@@ -133,16 +187,28 @@ pub(super) fn draw_panel(
         },
     );
 
-    // Weekday header, Monday first.
-    let wy = y0 + nav_h + HEAD_GAP;
-    let cell_w = cw / 7.0;
-    let cell_h = CELL_H;
+    // One glass sheet with a rim around the whole date block, instead of the
+    // grid floating loose on the panel fill.
+    let frame_top = y0 + NAV_H + HEAD_GAP;
+    let frame_h = 2.0 * GRID_PAD + HEAD_H + 6.0 * CELL_H;
+    let frame = EguiRect::from_min_size(egui::pos2(x0, frame_top), egui::vec2(cw, frame_h));
+    style.paint_glass(&painter, frame, FRAME_R, backdrop, false);
+    painter.rect_stroke(
+        frame,
+        FRAME_R,
+        Stroke::new(1.0, line_c),
+        egui::StrokeKind::Inside,
+    );
+
+    let gx = x0 + GRID_PAD;
+    let gcw = cw - 2.0 * GRID_PAD;
+    let cell_w = gcw / 7.0;
+    let wy = frame_top + GRID_PAD;
     let gy = wy + HEAD_H;
     for i in 0..7 {
-        // i = 0 is Monday, i.e. WEEKDAY[(1+0)%7].
         let name = calendar::weekday_name(((i + 1) % 7) as u32);
         painter.text(
-            egui::pos2(x0 + (i as f32 + 0.5) * cell_w, wy + 12.0),
+            egui::pos2(gx + (i as f32 + 0.5) * cell_w, wy + HEAD_H * 0.5),
             Align2::CENTER_CENTER,
             name,
             FontId::proportional(FONT_WEEKDAY),
@@ -150,31 +216,35 @@ pub(super) fn draw_panel(
         );
     }
 
-    // 6 x 7 grid.
     let sel = state.selected;
     for (k, c) in state.cells().iter().enumerate() {
         let col = k % 7;
         let row = k / 7;
-        let x = x0 + col as f32 * cell_w;
-        let y = gy + row as f32 * cell_h;
-        hits.cell[k] = EguiRect::from_min_size(egui::pos2(x, y), egui::vec2(cell_w, cell_h));
+        let x = gx + col as f32 * cell_w;
+        let y = gy + row as f32 * CELL_H;
+        hits.cell[k] = EguiRect::from_min_size(egui::pos2(x, y), egui::vec2(cell_w, CELL_H));
 
         let is_today = (c.year, c.month, c.day) == today;
         let is_sel = (c.year, c.month, c.day) == sel;
-        let r = (cell_w.min(cell_h)) * 0.5 - 2.0;
-        let cx = x + cell_w * 0.5;
-        let cy = y + cell_h * 0.5 - 3.0;
+        let spent = is_past(c, state, today);
+        let r = (cell_w.min(CELL_H)) * 0.5 - 2.0;
+        let ccx = x + cell_w * 0.5;
+        let ccy = y + CELL_H * 0.5 - 2.0;
 
+        let hovered = matches!(hover, Some(Hit::Cell(j)) if j == k);
+        let disc = EguiRect::from_center_size(egui::pos2(ccx, ccy), egui::vec2(2.0 * r, 2.0 * r));
         if is_today {
-            painter.circle_filled(egui::pos2(cx, cy), r, accent);
-        } else if matches!(hover, Some(Hit::Cell(j)) if j == k) {
-            painter.circle_filled(egui::pos2(cx, cy), r, hover_bg);
+            style.paint_glass_accent(&painter, disc, r, backdrop, accent);
+        } else if hovered || is_sel {
+            // Only these get a surface; a disc under all 42 cells would bury the
+            // grid and cost 42 meshes a frame.
+            style.paint_glass(&painter, disc, r, backdrop, hovered);
         }
         if is_sel && !is_today {
-            painter.circle_stroke(egui::pos2(cx, cy), r, Stroke::new(1.8, accent));
+            painter.circle_stroke(egui::pos2(ccx, ccy), r, Stroke::new(1.8, accent));
         } else if is_sel {
             painter.circle_stroke(
-                egui::pos2(cx, cy),
+                egui::pos2(ccx, ccy),
                 r - 2.0,
                 Stroke::new(1.6, Color32::WHITE),
             );
@@ -182,6 +252,8 @@ pub(super) fn draw_panel(
 
         let num_color = if is_today {
             Color32::WHITE
+        } else if spent {
+            past
         } else if !c.in_month {
             faded
         } else if col >= 5 {
@@ -190,7 +262,7 @@ pub(super) fn draw_panel(
             tc
         };
         painter.text(
-            egui::pos2(cx, cy - 2.0),
+            egui::pos2(ccx, ccy - 1.0),
             Align2::CENTER_BOTTOM,
             c.day.to_string(),
             FontId::proportional(FONT_DAY),
@@ -199,6 +271,8 @@ pub(super) fn draw_panel(
 
         let sub_color = if is_today {
             Color32::from_rgba_unmultiplied(255, 255, 255, 230)
+        } else if spent {
+            past
         } else if !c.in_month {
             faded
         } else if c.highlight {
@@ -207,7 +281,7 @@ pub(super) fn draw_panel(
             sub
         };
         painter.text(
-            egui::pos2(cx, cy + 2.0),
+            egui::pos2(ccx, ccy + 1.0),
             Align2::CENTER_TOP,
             &c.sub,
             FontId::proportional(FONT_SUB),
@@ -215,8 +289,9 @@ pub(super) fn draw_panel(
         );
     }
 
-    // Details of the selected day.
-    let info_y = gy + 6.0 * cell_h + INFO_GAP;
+    // Selected day: date, lunar, next term. The standalone ganzhi line is gone;
+    // its year and month pillars already appear in `lunar_text`.
+    let info_y = frame.bottom() + INFO_GAP;
     painter.line_segment(
         [egui::pos2(x0, info_y), egui::pos2(x0 + cw, info_y)],
         Stroke::new(1.0, line_c),
@@ -224,7 +299,6 @@ pub(super) fn draw_panel(
 
     let (sy, sm, sd) = sel;
     let weekday = calendar::weekday_of(sy, sm, sd);
-    let is_today = sel == today;
     let weekday_text = if nooksill_core::i18n::language() == nooksill_core::i18n::Language::En {
         WEEKDAY_EN
             .get(weekday as usize)
@@ -241,7 +315,7 @@ pub(super) fn draw_panel(
             (sm).to_string().as_str(),
             (sd).to_string().as_str(),
             weekday_text.as_str(),
-            (if is_today {
+            (if sel == today {
                 nooksill_core::i18n::t("  · Today")
             } else {
                 ""
@@ -257,11 +331,7 @@ pub(super) fn draw_panel(
         ),
         None => nooksill_core::i18n::t("Lunar  (1901-2099 only)").to_owned(),
     };
-    let line3 = nooksill_core::i18n::fmt(
-        "Ganzhi  {0}",
-        &[(calendar::ganzhi_text(sy, sm, sd)).to_string().as_str()],
-    );
-    let line4 = match calendar::next_term(sy, sm, sd) {
+    let line3 = match calendar::next_term(sy, sm, sd) {
         Some((y, n, days)) => {
             let (tm, td) = calendar::term_date(y, n);
             nooksill_core::i18n::fmt(
@@ -277,14 +347,14 @@ pub(super) fn draw_panel(
         None => String::new(),
     };
 
-    let lh = LINE_H;
-    let lines = [(line1, tc), (line2, tc), (line3, sub), (line4, sub)];
-    for (i, (text, color)) in lines.iter().enumerate() {
-        painter.text(
-            egui::pos2(x0, info_y + INFO_TOP + i as f32 * lh),
+    for (i, (text, color)) in [(line1, tc), (line2, tc), (line3, sub)].iter().enumerate() {
+        crate::text::draw_truncated(
+            &painter,
+            egui::pos2(x0, info_y + INFO_TOP + i as f32 * LINE_H),
             Align2::LEFT_TOP,
             text,
-            FontId::proportional(FONT_INFO),
+            cw,
+            FONT_INFO,
             *color,
         );
     }
@@ -296,24 +366,73 @@ pub(super) fn draw_panel(
 mod tests {
     use super::*;
 
-    /// The looser spacing must not push the fourth detail line off the panel.
+    /// The compacted layout must still fit, and the flanking arrows must clear
+    /// both the title and Today.
     #[test]
-    fn relaxed_layout_fits_and_keeps_nav_buttons_apart() {
+    fn the_compact_layout_fits_and_the_nav_group_stays_apart() {
         let y0 = PM + TOP_PAD;
-        let wy = y0 + NAV_H + HEAD_GAP;
-        let gy = wy + HEAD_H;
-        let info_y = gy + 6.0 * CELL_H + INFO_GAP;
-        let last_line = info_y + INFO_TOP + 3.0 * LINE_H + FONT_INFO + 2.0;
+        let frame_top = y0 + NAV_H + HEAD_GAP;
+        let frame_h = 2.0 * GRID_PAD + HEAD_H + 6.0 * CELL_H;
+        let info_y = frame_top + frame_h + INFO_GAP;
+        let last_line = info_y + INFO_TOP + 2.0 * LINE_H + FONT_INFO + 2.0;
         assert!(
             last_line < PANEL_H - PM,
             "last detail line overflows: {last_line}"
         );
 
         let cw = PANEL_W - 2.0 * PM - 2.0 * SIDE_PAD;
-        assert!(cw / 7.0 >= CELL_H * 0.9, "cells became narrow strips");
+        let cell_w = (cw - 2.0 * GRID_PAD) / 7.0;
+        assert!(cell_w >= CELL_H * 0.9, "cells became narrow strips");
 
-        let bw = 32.0_f32;
-        let nav_end = 132.0 + bw + 48.0 + bw;
-        assert!(cw - 58.0 > nav_end, "nav buttons overlap Today");
+        // Rightmost year arrow versus the left edge of Today.
+        let next_year_right = cw * 0.5 + TITLE_HALF + 6.0 + 2.0 * BW + 2.0;
+        assert!(
+            next_year_right < cw - TODAY_W,
+            "the year arrow overlaps Today: {next_year_right}"
+        );
+    }
+
+    /// Greying is scoped to the current month on screen. Paging away must not
+    /// dim anything, and the padding cells keep their own tone.
+    #[test]
+    fn only_days_gone_by_in_the_current_month_are_dimmed() {
+        let today = (2026, 11, 19);
+        let mut state = CalendarState::new(today);
+        let (gone, ahead, pad, now) = {
+            let cells = state.cells();
+            let at = |day: u32| {
+                cells
+                    .iter()
+                    .find(|c| c.in_month && c.day == day)
+                    .expect("that day")
+            };
+            let padding = cells.iter().find(|c| !c.in_month).expect("padding");
+            let current = cells
+                .iter()
+                .find(|c| (c.year, c.month, c.day) == today)
+                .expect("today");
+            (
+                is_past(at(10), &state, today),
+                is_past(at(25), &state, today),
+                is_past(padding, &state, today),
+                is_past(current, &state, today),
+            )
+        };
+        assert!(gone, "the 10th is gone");
+        assert!(!ahead, "the 25th is still ahead");
+        assert!(!pad, "padding cells keep faint");
+        assert!(!now, "today is never spent");
+
+        // Same day number, a month back: the whole month must stay readable.
+        state.step(-1, 0);
+        let back = {
+            let cells = state.cells();
+            let c = cells
+                .iter()
+                .find(|c| c.in_month && c.day == 10)
+                .expect("the 10th of the previous month");
+            is_past(c, &state, today)
+        };
+        assert!(!back, "paging back greys nothing");
     }
 }

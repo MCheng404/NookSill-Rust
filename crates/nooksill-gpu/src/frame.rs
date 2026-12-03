@@ -90,6 +90,8 @@ pub struct FrameRenderer {
     frost_corner: f32,
     /// Low-frequency luminance field of the last capture, for the glow mesh.
     glow: Option<crate::frost::glow::Field>,
+    /// When the field last moved, so easing is cadence-independent.
+    glow_at: Option<std::time::Instant>,
     /// Whether the background layer covers the whole window on every frame.
     ///
     /// True for the popups, whose window *is* the blurred panel. False for the
@@ -104,6 +106,9 @@ pub struct FrameRenderer {
     /// Window behind the one-shot CPU frost, so a radius change can re-capture
     /// without a polling thread (ADR-119).
     frost_hwnd: Option<HWND>,
+    /// DWM supplies the blur, so there is no texture of ours but a blurred
+    /// backdrop still exists behind the window.
+    system_backdrop: bool,
     /// Deadline egui asked for on the last frame; `None` means no repaint.
     next_repaint: Option<Instant>,
 }

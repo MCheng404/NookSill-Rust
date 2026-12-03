@@ -81,6 +81,14 @@ impl App {
         if widget_blur > 0 {
             cfg.apply_i32(Key::Blur, widget_blur);
         }
+        // Every blur path clamps to MAX_BLUR_RADIUS, so a saved 13 or 14 already
+        // rendered as 12. Pin the stored value to what actually gets drawn,
+        // otherwise the slider reads a number the picture never had.
+        let blur = cfg.get_i32(Key::Blur);
+        let capped = glass_backdrop::blur::clamp_radius(blur.max(0) as u32) as i32;
+        if capped != blur {
+            cfg.apply_i32(Key::Blur, capped);
+        }
         // A monitor index outlives the screen it named: unplugging the second
         // display leaves `Monitor=1` behind. Fall back to the primary instead of
         // silently drawing nothing.
@@ -271,6 +279,24 @@ impl App {
         let icons = IconLoader::spawn(waker, gpu.as_ref())?;
         let scanner = Scanner::spawn(hwnd.0 as isize, waker)?;
         let sampler = nooksill_gpu::SysSampler::spawn(waker);
+        // Native menu background replacement. The palette follows MenuTheme
+        // only; a missing DLL degrades to the app's own menu background.
+        let menu_dark = match dock.cfg.get_i32(Key::MENU_THEME) {
+            0 => false,
+            1 => true,
+            _ => nooksill_platform::theme::is_dark(),
+        };
+        let menu_bg = if menu_dark { 0x0021262B } else { 0x00F4F6F8 };
+        if !nooksill_gpu::menu_hook::install(menu_bg, hwnd) {
+            eprintln!("[menu-hook] 注入 DLL 未安装，原生菜单沿用应用背景");
+        }
+        let tray_slot: Option<Pin<Box<TrayWindow>>> = None;
+        let desktop = nooksill_platform::sysact::DesktopToggle::default();
+        let overlay = Some(nooksill_platform::overlay::install(hwnd));
+        let overlay_below = None;
+        let tray_list: Option<TrayLoader> = None;
+        let tray_seq = nooksill_core::tray_cache::TrayCache::read_sequence().unwrap_or(0);
+        let tray_auto_at = None;
         let resmon_slot: Option<Pin<Box<ResMonWindow>>> = None;
         let tool_slot: Option<Pin<Box<ToolWindow>>> = None;
         let calendar_slot: Option<Pin<Box<CalendarWindow>>> = None;
@@ -325,6 +351,7 @@ impl App {
             global_hotkey,
             launchpad_hotkey,
             hotkey_applied,
+            hotkey_conflict: false,
             dock,
             paths,
             raw,
@@ -337,15 +364,33 @@ impl App {
             pos: (x, y),
             size: (win_w, win_h),
             menu_slot: None,
+            preview_host: nooksill_platform::preview::PreviewHost::default(),
+            preview_hot: None,
+            preview_since: None,
+            preview_item: None,
+            preview_left_at: None,
+            preview_anim_at: None,
+            preview_from: None,
+            preview_to: None,
+            window_counts: HashMap::new(),
             edit_slot: None,
             group_slot: None,
             group_index: None,
+            folder_hover: None,
+            folder_cooldown_ms: 0,
             note_slot: None,
             notes,
             settings_slot: None,
             icons,
             scanner,
             sampler,
+            tray_slot,
+            desktop,
+            overlay,
+            overlay_below,
+            tray_list,
+            tray_seq,
+            tray_auto_at,
             resmon_slot,
             tool_slot,
             calendar_slot,
@@ -374,6 +419,7 @@ impl App {
             fps_ms: 0.0,
             fps_at: Instant::now(),
             smoke,
+            clips: Vec::new(),
             accent: theme::accent().unwrap_or(PALETTE[0]),
             system_dark: theme::is_dark(),
             look_epoch: 0,

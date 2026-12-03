@@ -9,13 +9,14 @@ use super::options::{PANEL_OVERRIDE_OPTS, PANEL_POS_OPTS};
 use super::widgets::{card, combo, row, toggle, Ctx};
 
 /// Panels whose placement can be set independently.
-const ROWS: [(PanelKind, &str); 6] = [
+const ROWS: [(PanelKind, &str); 7] = [
     (PanelKind::Calendar, "Calendar"),
     (PanelKind::ControlCenter, "Control Center"),
     (PanelKind::Resource, "Resource Monitor"),
     (PanelKind::Tool, "Timer / To-do"),
     (PanelKind::Notes, "Notes"),
     (PanelKind::Group, "Group"),
+    (PanelKind::Tray, "System tray"),
 ];
 
 /// Combo code to the packed override value; `0` inherits the global policy.
@@ -103,6 +104,6 @@ mod tests {
             assert_eq!(kind.index(), i);
             assert!(kind.override_slot().is_some());
         }
-        assert_eq!(ROWS.len(), 6, "the modal editor is not a widget panel");
+        assert_eq!(ROWS.len(), 7, "the modal editor is not a widget panel");
     }
 }

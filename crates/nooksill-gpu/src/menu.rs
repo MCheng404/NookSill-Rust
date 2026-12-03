@@ -15,7 +15,7 @@ use nooksill_core::item::{Item, ItemKind};
 
 use egui::epaint::{CornerRadius, StrokeKind};
 use egui::Rect as EguiRect;
-use egui::{Align2, Color32, FontId, Stroke};
+use egui::{Align2, Color32, Stroke};
 
 /// A menu command. Execution lives in the caller (`bin/dock.rs`).
 ///
@@ -72,6 +72,58 @@ pub enum MenuCmd {
     Launchpad,
     /// Exit the Dock process.
     ExitDock,
+    /// Invoke a system tray icon.
+    TrayActivate(usize),
+    /// Open the executable folder of a tray icon's owner.
+    TrayFolder(usize),
+    /// Terminate a tray icon's owner.
+    TrayEnd(usize),
+    /// Show the application's own tray context menu.
+    TrayNative(usize),
+    /// Show the WeChat main window.
+    WechatShow(usize),
+    /// Trigger WeChat's screenshot hotkey.
+    WechatScreenshot(usize),
+    /// Focus a taskbar application window.
+    TaskbarFocus(usize),
+    /// Open the taskbar button's own menu.
+    TaskbarNative(usize),
+    /// Close a taskbar application window.
+    TaskbarClose(usize),
+    /// Input-method widget action.
+    Ime(ImeCmd),
+    /// Folder ordering (per-folder `appmode` bits).
+    FolderSort(crate::menu::FolderSortCmd),
+    /// Folder ascending / descending.
+    FolderAscending(bool),
+    /// Folder popup view.
+    FolderView(crate::menu::FolderViewCmd),
+}
+
+/// Sort mode exposed by the folder menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderSortCmd {
+    Name,
+    Modified,
+    Kind,
+}
+
+/// View mode exposed by the folder menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderViewCmd {
+    Arc,
+    Grid,
+}
+
+/// Actions offered by the input-method widget menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImeCmd {
+    /// Show the Windows touch keyboard.
+    Keyboard,
+    /// Open the emoji and symbol panel (Win+.).
+    Emoji,
+    /// Switch to the layout with this `HKL` value.
+    Switch(usize),
 }
 
 /// A single menu entry.
@@ -90,6 +142,24 @@ pub struct MenuEntry {
 }
 
 impl MenuEntry {
+    /// Public entry constructor for menus that are not built from an item.
+    #[must_use]
+    pub fn plain(label: &str, cmd: MenuCmd) -> Self {
+        Self::new(label, cmd, false, false)
+    }
+
+    /// Checkable entry, used for the active keyboard layout.
+    #[must_use]
+    pub fn checked(label: &str, cmd: MenuCmd, on: bool) -> Self {
+        Self::toggle(label, cmd, on)
+    }
+
+    /// Empty row with a rule under it.
+    #[must_use]
+    pub fn with_rule(label: &str, cmd: MenuCmd) -> Self {
+        Self::new(label, cmd, false, true)
+    }
+
     /// Entry with a check slot; `on` is the current state.
     fn toggle(label: &str, cmd: MenuCmd, on: bool) -> Self {
         Self {

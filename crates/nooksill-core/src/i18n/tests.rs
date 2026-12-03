@@ -143,12 +143,13 @@ fn switch_language_and_fall_back_to_english() {
 
     set_language(Language::ZhTw);
     assert_eq!(t("Settings"), "設定");
-    // Absent from zh_tw::TEXT, so the base language is used.
+    assert_eq!(Language::ZhCn.localized_name(), "簡體中文");
+    // The table is complete now; only an unregistered key falls back.
     assert_eq!(
         t("Prevent accidental dragging and removal"),
-        "Prevent accidental dragging and removal"
+        "防止誤拖動、誤移除圖示"
     );
-    assert_eq!(t("Not registered yet"), "Not registered yet");
+    assert_eq!(t("__unregistered__"), "__unregistered__");
 
     configure("auto", 0x0804);
     assert_eq!(language(), Language::ZhCn);
@@ -280,5 +281,20 @@ fn translations_keep_every_placeholder() {
                 "placeholder mismatch for {key:?}"
             );
         }
+    }
+}
+
+#[test]
+fn traditional_chinese_covers_every_registered_key() {
+    assert_eq!(
+        zh_tw::TEXT.len(),
+        en::TEXT.len(),
+        "zh-TW must not fall back to English for a registered string"
+    );
+    for key in en::TEXT {
+        assert!(
+            zh_tw::TEXT.iter().any(|(k, _)| k == key),
+            "zh-TW missing: {key}"
+        );
     }
 }

@@ -65,7 +65,7 @@ pub(super) fn harness(shell: bool) -> Harness<'static, St> {
 }
 
 fn run(ui: &mut egui::Ui, st: &mut St) {
-    let outcome = settings_ui(ui, &mut st.cfg, &mut st.ui);
+    let outcome = settings_ui(ui, &mut st.cfg, &mut st.ui, None);
     if let Some(cmd) = outcome.command {
         st.commands.push(cmd);
     }

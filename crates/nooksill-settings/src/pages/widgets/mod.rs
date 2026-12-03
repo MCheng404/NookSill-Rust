@@ -27,7 +27,7 @@ pub(crate) use card::card;
 pub(crate) use combo::combo;
 pub(crate) use modal::render_modal;
 pub use modal::{Modal, ModalAction};
-pub(crate) use pickers::accent_row;
+pub(crate) use pickers::{accent_row, color_row};
 pub(crate) use row::{render_tip, row};
 pub(crate) use sidebar::sidebar;
 pub(crate) use slider::slider;
@@ -159,11 +159,14 @@ pub(crate) struct Ctx<'a> {
     pub(crate) cfg: &'a mut Config,
     pub(crate) state: &'a mut SettingsState,
     pub(crate) out: &'a mut Outcome,
+    /// Puts the host's blurred backdrop under a card rect; `None` keeps the
+    /// plain card fill. See [`super::GlassHook`].
+    pub(crate) glass: super::GlassHook<'a>,
 }
 
 /// Page header: title plus a one-line description.
 pub(crate) fn page_header(ui: &mut Ui, page: Page) {
     ui.add_space(2.0);
     ui.heading(page.title());
-    ui.label(RichText::new(page.subtitle()).small().weak());
+    ui.label(RichText::new(page.subtitle()).size(12.0).weak());
 }

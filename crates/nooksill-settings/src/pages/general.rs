@@ -7,6 +7,7 @@ use nooksill_core::hotkey::Hotkey;
 use super::options::UI_THEME_OPTS;
 use super::widgets::{button, card, combo, row, switch_row, toggle, Ctx};
 use super::Command;
+use crate::text_field::{text_field, FieldOpts, FIELD_H};
 
 pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
     card(
@@ -52,40 +53,10 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 nooksill_core::i18n::t("Global hotkey"),
                 nooksill_core::i18n::t("Show or hide the Dock at any time"),
             );
-            if ctx.state.hotkey_input.is_empty() {
-                ctx.state.hotkey_input = ctx.cfg.hotkey_combo.display();
-            }
-            let mut text = ctx.state.hotkey_input.clone();
-            let changed = row(
-                ui,
-                ctx.state,
-                nooksill_core::i18n::t("Toggle hotkey"),
-                nooksill_core::i18n::t("Modifier plus a key, e.g. Ctrl+Alt+D"),
-                |ui, id| {
-                    let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(180.0));
-                    resp.labelled_by(id).changed()
-                },
-            );
-            if changed {
-                if let Some(hk) = Hotkey::parse(&text) {
-                    ctx.cfg.hotkey_combo = hk;
-                    ctx.out.changed = true;
-                    ctx.state.hotkey_input = hk.display();
-                    ctx.state.hotkey_error = false;
-                } else {
-                    ctx.state.hotkey_input = text.clone();
-                    ctx.state.hotkey_error = true;
-                }
-            } else {
-                ctx.state.hotkey_input = text.clone();
-            }
-            if ctx.state.hotkey_error {
-                let color = ui.visuals().error_fg_color;
-                ui.colored_label(
-                    color,
-                    nooksill_core::i18n::t("Invalid hotkey; use e.g. Ctrl+Alt+D"),
-                );
-            }
+            hotkey_field(ctx, ui, HotkeySlot::Toggle);
+            hotkey_field(ctx, ui, HotkeySlot::Launchpad);
+            // Win+L is reserved by Windows; the fallback is a system limit,
+            // not a config choice, so it stays a note rather than a field.
             ui.label(
                 RichText::new(nooksill_core::i18n::fmt(
                     "Launchpad hotkey: {0} (Win+L is reserved by Windows; falls back to Ctrl+Alt+L)",
@@ -146,7 +117,7 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                         nooksill_core::i18n::t("System default").to_owned()
                     } else {
                         nooksill_core::i18n::Language::from_tag(&cur)
-                            .map_or_else(|| cur.clone(), |lang| lang.name().to_owned())
+                            .map_or_else(|| cur.clone(), |lang| lang.localized_name().to_owned())
                     };
                     egui::ComboBox::from_id_salt("ui_language")
                         .selected_text(display)
@@ -158,7 +129,11 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                                 nooksill_core::i18n::t("System default"),
                             );
                             for lang in nooksill_core::i18n::Language::ALL {
-                                ui.selectable_value(&mut cur, lang.tag().to_owned(), lang.name());
+                                ui.selectable_value(
+                                    &mut cur,
+                                    lang.tag().to_owned(),
+                                    lang.localized_name(),
+                                );
                             }
                         })
                         .response
@@ -185,4 +160,95 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
             Command::OpenConfigDir,
         );
     });
+}
+
+/// Which of the two global hotkeys a row edits.
+#[derive(Clone, Copy)]
+enum HotkeySlot {
+    Toggle,
+    Launchpad,
+}
+
+/// One hotkey row: text field, parse on change, normalize on success.
+///
+/// A key-recording widget cannot capture `Win`: egui's `Modifiers` has no
+/// Windows-key flag, so the `Win+L` default would be unrepresentable.
+fn hotkey_field(ctx: &mut Ctx<'_>, ui: &mut Ui, slot: HotkeySlot) {
+    if !ctx.state.hotkey_loaded {
+        ctx.state.hotkey_toggle_input = ctx.cfg.hotkey_combo.display();
+        ctx.state.hotkey_launchpad_input = ctx.cfg.hotkey_launchpad.display();
+        ctx.state.hotkey_loaded = true;
+    }
+    let (label, note, id, mut value) = match slot {
+        HotkeySlot::Toggle => (
+            nooksill_core::i18n::t("Toggle hotkey"),
+            nooksill_core::i18n::t("Modifier plus a key, e.g. Ctrl+Alt+D"),
+            egui::Id::unique("hotkey-toggle"),
+            ctx.cfg.hotkey_combo,
+        ),
+        HotkeySlot::Launchpad => (
+            nooksill_core::i18n::t("Launchpad hotkey"),
+            nooksill_core::i18n::t("Modifier plus a key, e.g. Ctrl+Alt+D"),
+            egui::Id::unique("hotkey-launchpad"),
+            ctx.cfg.hotkey_launchpad,
+        ),
+    };
+    let (mut text, mut error) = match slot {
+        HotkeySlot::Toggle => (
+            ctx.state.hotkey_toggle_input.clone(),
+            ctx.state.hotkey_error,
+        ),
+        HotkeySlot::Launchpad => (
+            ctx.state.hotkey_launchpad_input.clone(),
+            ctx.state.hotkey_launchpad_error,
+        ),
+    };
+    let changed = row(ui, ctx.state, label, note, |ui, label_id| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(180.0, FIELD_H), egui::Sense::hover());
+        text_field(
+            ui,
+            rect,
+            id,
+            &mut text,
+            &FieldOpts {
+                hint: "Ctrl+Alt+D",
+                clearable: true,
+                label: Some(label_id),
+                ..FieldOpts::default()
+            },
+        )
+    });
+    if changed {
+        if let Some(hk) = Hotkey::parse(&text) {
+            value = hk;
+            text = hk.display();
+            error = false;
+            if matches!(slot, HotkeySlot::Toggle) {
+                ctx.state.hotkey_conflict = false;
+            }
+            ctx.out.changed = true;
+        } else {
+            error = true;
+        }
+    }
+    match slot {
+        HotkeySlot::Toggle => {
+            ctx.cfg.hotkey_combo = value;
+            ctx.state.hotkey_toggle_input = text;
+            ctx.state.hotkey_error = error;
+        }
+        HotkeySlot::Launchpad => {
+            ctx.cfg.hotkey_launchpad = value;
+            ctx.state.hotkey_launchpad_input = text;
+            ctx.state.hotkey_launchpad_error = error;
+        }
+    }
+    if error {
+        let message = if matches!(slot, HotkeySlot::Toggle) && ctx.state.hotkey_conflict {
+            nooksill_core::i18n::fmt("Hotkey unavailable: {0}", &[value.display().as_str()])
+        } else {
+            nooksill_core::i18n::t("Invalid hotkey; use e.g. Ctrl+Alt+D").to_owned()
+        };
+        ui.colored_label(ui.visuals().error_fg_color, message);
+    }
 }

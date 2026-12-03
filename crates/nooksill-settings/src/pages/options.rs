@@ -10,6 +10,10 @@ pub(crate) const UI_THEME_OPTS: &[(i32, &str)] = &[(0, "Light"), (1, "Dark"), (2
 
 pub(crate) const BG_OPTS: &[(i32, &str)] = &[(0, "Solid"), (1, "Gradient"), (2, "Frosted glass")];
 
+/// Grouped-window preview style; `0` matches the Windows taskbar.
+pub(crate) const PREVIEW_MODE_OPTS: &[(i32, &str)] =
+    &[(0, "Windows thumbnails"), (1, "Window list")];
+
 /// Widget panel placement; `2` centres the panel when it would not fit.
 pub(crate) const PANEL_POS_OPTS: &[(i32, &str)] = &[
     (0, "Above the widget"),
@@ -48,6 +52,9 @@ pub(crate) const DOT_OPTS: &[(i32, &str)] = &[(0, "Bar"), (1, "Dot")];
 
 pub(crate) const MENU_THEME_OPTS: &[(i32, &str)] =
     &[(0, "Light"), (1, "Dark"), (2, "Follow system")];
+
+pub(crate) const WIDGET_THEME_OPTS: &[(i32, &str)] =
+    &[(0, "Light"), (1, "Dark"), (2, "Follow Dock theme")];
 
 pub(crate) const CLOCK_SHOW_OPTS: &[(i32, &str)] = &[
     (0, "Time + date (stacked)"),
@@ -123,6 +130,25 @@ pub(crate) const MSAA_OPTS: &[(i32, &str)] = &[
     (4, "4x (sharpest)"),
 ];
 
+/// Glass edge weight; `3` reveals the three custom rim sliders.
+pub(crate) const RIM_OPTS: &[(i32, &str)] = &[
+    (0, "Light"),
+    (1, "Standard"),
+    (2, "Thick glass"),
+    (3, "Custom"),
+];
+
+/// Frost implementations, cheapest control first: each step hands more of the
+/// work to DWM and gives up the settings that go with it.
+pub(crate) const FROST_MODE_OPTS: &[(i32, &str)] = &[
+    (0, "Screen capture"),
+    (1, "Capture, direct alpha"),
+    (2, "System backdrop"),
+];
+
+pub(crate) const TRAY_APPS_LAYOUT_OPTS: &[(i32, &str)] = &[(0, "List"), (1, "Grid")];
+pub(crate) const TRAY_LIST_OVERFLOW_OPTS: &[(i32, &str)] = &[(0, "Scroll"), (1, "New column")];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +159,7 @@ mod tests {
             THEME_OPTS,
             UI_THEME_OPTS,
             BG_OPTS,
+            PREVIEW_MODE_OPTS,
             PANEL_POS_OPTS,
             PANEL_OVERRIDE_OPTS,
             EDGE_OPTS,
@@ -141,6 +168,7 @@ mod tests {
             PLATE_THEME_OPTS,
             DOT_OPTS,
             MENU_THEME_OPTS,
+            WIDGET_THEME_OPTS,
             CLOCK_SHOW_OPTS,
             DATE_FMT_OPTS,
             BROWSER_OPTS,
@@ -152,6 +180,10 @@ mod tests {
             SMOKE_THICK_OPTS,
             SMOKE_REACH_OPTS,
             MSAA_OPTS,
+            RIM_OPTS,
+            FROST_MODE_OPTS,
+            TRAY_APPS_LAYOUT_OPTS,
+            TRAY_LIST_OVERFLOW_OPTS,
         ];
         for table in tables {
             for pair in table.iter() {

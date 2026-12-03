@@ -64,6 +64,8 @@ impl Config {
             .to_owned();
         cfg.plugin_enabled = ini.get("plugins", "Enabled").unwrap_or_default().to_owned();
         cfg.proxy = Self::sanitize_proxy(ini.get("update", "Proxy").unwrap_or_default());
+        cfg.raise_above =
+            Self::sanitize_raise_above(ini.get("Misc", "RaiseAbove").unwrap_or("MyDesktop"));
         cfg.clamp();
         cfg
     }
@@ -130,5 +132,8 @@ impl Config {
         } else {
             ini.set("update", "Proxy", &self.proxy);
         }
+        // Upstream reads this section directly; keeping the default line makes
+        // the setting discoverable and survives a round trip through MiniDock.
+        ini.set("Misc", "RaiseAbove", &self.raise_above);
     }
 }

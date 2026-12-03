@@ -8,6 +8,10 @@ pub(super) unsafe extern "system" fn wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Non-layered frost modes hit-test the whole rect; give clear pixels back.
+    if let Some(hit) = crate::present::hit::nchittest(hwnd, msg, lparam) {
+        return hit;
+    }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut GroupWindow;
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };

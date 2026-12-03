@@ -4,6 +4,15 @@ use super::*;
 use nooksill_core::i18n::t;
 
 impl Menu {
+    /// Builds a menu from explicit entries (widget menus).
+    #[must_use]
+    pub fn from_entries(entries: Vec<MenuEntry>) -> Option<Self> {
+        (!entries.is_empty()).then_some(Self {
+            entries,
+            hover: None,
+        })
+    }
+
     /// Builds the menu for the clicked item; `None` means the whole Dock.
     ///
     /// `running` decides whether "quit" is offered. `temp` marks an unpinned
@@ -134,6 +143,47 @@ impl Menu {
                         false,
                         false,
                     ));
+                    if let Some(it) = item {
+                        use nooksill_core::item::{FolderSort, FolderView};
+                        entries.push(MenuEntry::checked(
+                            t("Sort by name"),
+                            MenuCmd::FolderSort(FolderSortCmd::Name),
+                            it.folder_sort() == FolderSort::Name,
+                        ));
+                        entries.push(MenuEntry::checked(
+                            t("Sort by modified"),
+                            MenuCmd::FolderSort(FolderSortCmd::Modified),
+                            it.folder_sort() == FolderSort::Modified,
+                        ));
+                        entries.push(MenuEntry::checked(
+                            t("Sort by kind"),
+                            MenuCmd::FolderSort(FolderSortCmd::Kind),
+                            it.folder_sort() == FolderSort::Kind,
+                        ));
+                        entries.push(MenuEntry::checked(
+                            t("Ascending"),
+                            MenuCmd::FolderAscending(true),
+                            it.folder_asc(),
+                        ));
+                        entries.push(MenuEntry::checked(
+                            t("Descending"),
+                            MenuCmd::FolderAscending(false),
+                            !it.folder_asc(),
+                        ));
+                        if let Some(last) = entries.last_mut() {
+                            last.sep_after = true;
+                        }
+                        entries.push(MenuEntry::checked(
+                            t("Show as fan"),
+                            MenuCmd::FolderView(FolderViewCmd::Arc),
+                            it.folder_view() == FolderView::Arc,
+                        ));
+                        entries.push(MenuEntry::checked(
+                            t("Show as grid"),
+                            MenuCmd::FolderView(FolderViewCmd::Grid),
+                            it.folder_view() == FolderView::Grid,
+                        ));
+                    }
                 }
                 if running && matches!(kind, ItemKind::File | ItemKind::Url) {
                     entries.push(MenuEntry::new(
@@ -195,8 +245,8 @@ impl Menu {
             return None;
         }
         // Settings must be reachable from every menu: with many icons the
-        // cursor almost always lands on an item, and there is no tray yet.
-        // The separator keeps it away from the common entries.
+        // cursor almost always lands on an item, and the tray is a separate
+        // window. The separator keeps it away from the common entries.
         if let Some(last) = entries.last_mut() {
             last.sep_after = true;
         }
@@ -238,6 +288,97 @@ impl Menu {
                 MenuEntry::new(t("Dock Settings"), MenuCmd::Settings, false, true),
                 MenuEntry::new(t("Exit Dock"), MenuCmd::ExitDock, true, false),
             ],
+            hover: None,
+        }
+    }
+
+    /// Context menu offered for one notification icon.
+    ///
+    /// Process actions appear only when rect matching found an owner, so the
+    /// menu never promises to terminate a system icon owned by Explorer.
+    #[must_use]
+    pub fn tray_icon(has_process: bool) -> Self {
+        let mut entries = vec![
+            MenuEntry::new(t("Native menu"), MenuCmd::TrayNative(0), false, false),
+            MenuEntry::new(t("Open / activate"), MenuCmd::TrayActivate(0), false, true),
+        ];
+        if has_process {
+            entries.push(MenuEntry::new(
+                t("Open containing folder"),
+                MenuCmd::TrayFolder(0),
+                false,
+                false,
+            ));
+            entries.push(MenuEntry::new(
+                t("End process"),
+                MenuCmd::TrayEnd(0),
+                true,
+                true,
+            ));
+        }
+        Self {
+            entries,
+            hover: None,
+        }
+    }
+
+    /// Context menu for WeChat's notification icon, with extra shortcuts.
+    #[must_use]
+    pub fn wechat_tray(has_process: bool) -> Self {
+        let mut entries = vec![
+            MenuEntry::new(t("Native menu"), MenuCmd::TrayNative(0), false, false),
+            MenuEntry::new(t("Open / activate"), MenuCmd::TrayActivate(0), false, false),
+            MenuEntry::new(
+                t("Show WeChat window"),
+                MenuCmd::WechatShow(0),
+                false,
+                false,
+            ),
+            MenuEntry::new(
+                t("WeChat screenshot"),
+                MenuCmd::WechatScreenshot(0),
+                false,
+                true,
+            ),
+        ];
+        if has_process {
+            entries.push(MenuEntry::new(
+                t("Open containing folder"),
+                MenuCmd::TrayFolder(0),
+                false,
+                false,
+            ));
+            entries.push(MenuEntry::new(
+                t("End process"),
+                MenuCmd::TrayEnd(0),
+                true,
+                true,
+            ));
+        }
+        Self {
+            entries,
+            hover: None,
+        }
+    }
+
+    /// Context menu offered for one taskbar application button.
+    #[must_use]
+    pub fn taskbar_app(has_tray_menu: bool) -> Self {
+        let mut entries = Vec::new();
+        if has_tray_menu {
+            entries.push(MenuEntry::new(
+                t("Native menu"),
+                MenuCmd::TaskbarNative(0),
+                false,
+                false,
+            ));
+        }
+        entries.extend([
+            MenuEntry::new(t("Focus window"), MenuCmd::TaskbarFocus(0), false, false),
+            MenuEntry::new(t("Close window"), MenuCmd::TaskbarClose(0), true, false),
+        ]);
+        Self {
+            entries,
             hover: None,
         }
     }

@@ -1,8 +1,11 @@
 //! Calendar popup, opened from the clock card on the bar.
 //!
-//! 420 x 568 logical px: year/month paging plus Today on top, a Monday-first
-//! 6x7 grid with a sub-label per cell (holiday, solar term, lunar day), and the
-//! selected day's details at the bottom.
+//! 420 x 486 logical px: one compact row with year/month stepping and Today, a
+//! Monday-first 6x7 grid inside a single framed glass sheet with a sub-label per
+//! cell (holiday, solar term, lunar day), and three detail lines below.
+//!
+//! Days already gone by in the current month are greyed; the neighbouring-month
+//! cells that pad the grid are dimmer still.
 //!
 //! Differs from the resource and timer panels in two ways: it is a popup
 //! (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, dismissed by the main loop, see
@@ -34,10 +37,10 @@ use crate::gpu::{Gpu, GpuError};
 /// Window class name.
 pub const CLASS_NAME: &str = "NookSillCalendar";
 
-/// Panel logical size; the extra height keeps the 6x7 grid and the four
-/// detail lines from crowding each other.
+/// Panel logical size. The date block sits in one framed glass sheet and the
+/// details are three lines, so the panel is shorter than the old loose grid.
 const PANEL_W: f32 = 420.0;
-const PANEL_H: f32 = 568.0;
+const PANEL_H: f32 = 486.0;
 
 /// Panel logical size (offscreen previews and memory probes).
 pub const SIZE: (f32, f32) = (PANEL_W, PANEL_H);
@@ -133,6 +136,22 @@ mod win;
 mod window;
 
 pub use self::win::{is_calendar_window, today};
+
+/// Offscreen preview through the real painter, for `examples/panels_shot.rs`.
+///
+/// The selected day is moved off today so both the today disc and the glass
+/// disc appear in one shot; `hover_cell` is a grid index in `0..42`.
+pub fn paint_preview(
+    ui: &mut egui::Ui,
+    dark: bool,
+    backdrop: Option<crate::frost::Backdrop>,
+    day: (i32, u32, u32),
+    hover_cell: Option<usize>,
+) {
+    let mut state = CalendarState::new(day);
+    state.selected = (day.0, day.1, (day.2 + 4).min(28));
+    let _ = paint::draw_panel(ui, dark, backdrop, &state, day, hover_cell.map(Hit::Cell));
+}
 
 #[cfg(test)]
 mod tests {

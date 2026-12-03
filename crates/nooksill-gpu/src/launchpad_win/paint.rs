@@ -1,5 +1,7 @@
 //! The launchpad grid painter.
 
+use nooksill_core::theme;
+
 use super::paint_folder::{
     draw_folder_icon, draw_folder_panel, draw_letter_tile, fit_size, hit_cell_in, measure,
 };
@@ -24,8 +26,9 @@ pub(super) fn draw(
     cur: (f32, f32),
     icons: &HashMap<usize, egui::TextureHandle>,
     ov: Overlay<'_>,
-    frost: bool,
+    backdrop: Option<crate::frost::Backdrop>,
 ) -> (HitList, HitList) {
+    let frost = backdrop.is_some();
     let painter = ui.painter().clone();
     let rect = EguiRect::from_min_size(Pos2::ZERO, egui::vec2(w, h));
 
@@ -43,21 +46,27 @@ pub(super) fn draw(
     };
     painter.rect_filled(rect, CornerRadius::ZERO, bg);
 
-    let tc = if dark {
-        Color32::from_rgba_unmultiplied(240, 240, 245, 255)
-    } else {
-        Color32::from_rgba_unmultiplied(28, 28, 34, 255)
-    };
-    let sub = if dark {
-        Color32::from_rgba_unmultiplied(200, 202, 214, 255)
-    } else {
-        Color32::from_rgba_unmultiplied(90, 94, 108, 255)
-    };
-    let accent = ui.visuals().selection.bg_fill;
-    let hover_bg = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 46)
-    } else {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 34)
+    let t = theme::tokens(dark);
+    let tc = Color32::from_rgb(t.ink[0], t.ink[1], t.ink[2]);
+    let sub = Color32::from_rgb(t.ink_sub[0], t.ink_sub[1], t.ink_sub[2]);
+    // This window never runs `accent::apply_visuals`, so the egui selection
+    // colour here is the framework default, not the theme colour.
+    let accent = crate::widgets::style::accent().unwrap_or_else(|| ui.visuals().selection.bg_fill);
+    let hover_bg =
+        Color32::from_rgba_unmultiplied(t.line[0], t.line[1], t.line[2], t.hover_alpha + 16);
+
+    // A raised surface: the window's own blur slice under the launchpad tint.
+    // Without a capture this is exactly the old flat fill.
+    let plate = |r: EguiRect, radius: u8, fill: Color32| {
+        if let Some(bd) = backdrop {
+            painter.add(crate::frost::round::image(
+                r,
+                f32::from(radius),
+                bd.tex,
+                bd.win,
+            ));
+        }
+        painter.rect_filled(r, CornerRadius::same(radius), fill);
     };
 
     let mut hits: HitList = Vec::new();
@@ -93,26 +102,41 @@ pub(super) fn draw(
     // Search box: the committed text plus the pinyin being composed. The
     // pinyin is underlined so the user can tell the IME is still working
     // instead of assuming the app froze.
-    let text = if renaming {
-        // The caret is drawn as a bar: there is no native text field here to
-        // blink in.
-        format!("{}|", ov.rename_buf)
-    } else {
-        format!("{query}{composing}")
-    };
     if renaming {
+        // The caret sits at `rename_cur`, not at the end of the name: the
+        // middle of it can be edited too. It is drawn as a bar because there
+        // is no native text field here to blink one.
+        let buf = ov.rename_buf;
+        let at = ov.rename_cur.min(buf.len());
+        let (pre, post) = buf.split_at(at);
+        // The pinyin still being composed goes after the caret, underlined.
+        let text = format!("{pre}{post}{composing}");
         // The name can be long (40 characters max), so the whole line
         // shrinks instead: overflowing the rounded box looks worse than a
         // small font.
         let size = fit_size(ui, &text, SEARCH_W - 28.0, 14.0);
-        let full = measure(ui, &text, size);
+        let y = search.center().y;
+        let left = search.center().x - measure(ui, &text, size) * 0.5;
         painter.text(
-            egui::pos2(search.center().x - full * 0.5, search.center().y),
+            egui::pos2(left, y),
             Align2::LEFT_CENTER,
             &text,
             FontId::proportional(size),
             tc,
         );
+        let caret = left + measure(ui, pre, size);
+        painter.line_segment(
+            [egui::pos2(caret, y - 8.0), egui::pos2(caret, y + 8.0)],
+            Stroke::new(1.5, tc),
+        );
+        if !composing.is_empty() {
+            let x0 = caret + measure(ui, post, size);
+            let x1 = left + measure(ui, &text, size);
+            painter.line_segment(
+                [egui::pos2(x0, y + 9.0), egui::pos2(x1, y + 9.0)],
+                Stroke::new(1.0, accent),
+            );
+        }
         // The hint goes outside the box on the right: the name already fills
         // the inside, so anything more would collide.
         painter.text(
@@ -122,15 +146,16 @@ pub(super) fn draw(
             FontId::proportional(11.5),
             sub,
         );
-    } else if text.is_empty() {
+    } else if query.is_empty() && composing.is_empty() {
         painter.text(
             search.center(),
             Align2::CENTER_CENTER,
-            nooksill_core::i18n::t("Search apps… (Chinese input works)"),
+            nooksill_core::i18n::t("Search apps…"),
             FontId::proportional(13.0),
             sub,
         );
     } else {
+        let text = format!("{query}{composing}");
         let w_full = measure(ui, &text, 13.0);
         let left = search.center().x - w_full * 0.5;
         painter.text(
@@ -178,7 +203,7 @@ pub(super) fn draw(
         } else {
             Color32::from_rgba_unmultiplied(0, 0, 0, 26)
         };
-        painter.rect_filled(r, CornerRadius::same(9), fill);
+        plate(r, 9, fill);
         crate::text::draw_truncated(
             &painter,
             r.center(),
@@ -207,9 +232,9 @@ pub(super) fn draw(
         egui::vec2(SEARCH_H, SEARCH_H),
     );
     if az.left() > 8.0 {
-        painter.rect_filled(
+        plate(
             az,
-            CornerRadius::same((SEARCH_H * 0.5) as u8),
+            (SEARCH_H * 0.5) as u8,
             if hover == Some(Hit::SortAz) {
                 hover_bg
             } else if dark {
@@ -227,28 +252,6 @@ pub(super) fn draw(
         );
         hits.push((Hit::SortAz, az));
     }
-
-    // Plus button.
-    let plus = EguiRect::from_min_size(Pos2::new(w - 84.0, 40.0), egui::vec2(SEARCH_H, SEARCH_H));
-    hits.push((Hit::Plus, plus));
-    painter.rect_filled(
-        plus,
-        CornerRadius::same((SEARCH_H * 0.5) as u8),
-        if hover == Some(Hit::Plus) {
-            hover_bg
-        } else if dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 60)
-        } else {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 40)
-        },
-    );
-    painter.text(
-        plus.center(),
-        Align2::CENTER_CENTER,
-        "+",
-        FontId::proportional(22.0),
-        tc,
-    );
 
     // Grid.
     let per = cols * rows;
@@ -281,12 +284,12 @@ pub(super) fn draw(
             egui::vec2(cw, ch),
         );
         if hover == Some(Hit::Cell(k)) && drag_src.is_none() {
-            painter.rect_filled(
+            plate(
                 EguiRect::from_min_max(
                     cell.min + egui::vec2(4.0, 2.0),
                     cell.max - egui::vec2(4.0, 8.0),
                 ),
-                CornerRadius::same(16),
+                16,
                 hover_bg,
             );
         }
@@ -538,7 +541,7 @@ pub(super) fn draw(
                 Pos2::new(mx + 4.0, my + pad + i as f32 * row_h),
                 egui::vec2(mw - 8.0, row_h),
             );
-            if hover == Some(Hit::MenuItem(i)) {
+            if hover == Some(Hit::MenuItem(i)) || ov.menu_sel == Some(i) {
                 painter.rect_filled(r, CornerRadius::same(6), hover_bg);
             }
             painter.text(
@@ -546,8 +549,8 @@ pub(super) fn draw(
                 Align2::LEFT_CENTER,
                 label.as_str(),
                 FontId::proportional(12.5),
-                if label == nooksill_core::i18n::t("Remove from Launchpad") {
-                    Color32::from_rgba_unmultiplied(230, 74, 70, 255)
+                if ov.menu_danger == Some(i) {
+                    crate::widgets::style::danger()
                 } else {
                     tc
                 },

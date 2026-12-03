@@ -48,10 +48,16 @@ impl NavGroup {
         }
     }
 
-    /// Groups whose tabs render the live Dock preview above the cards.
+    /// Whether a page renders the live Dock preview above the cards.
+    ///
+    /// Extras is included for its widget strip and reflection sketch; the
+    /// timing-only Behaviour pages keep their controls at the top.
     #[must_use]
-    pub fn shows_preview(self) -> bool {
-        matches!(self, NavGroup::Look | NavGroup::Behaviour)
+    pub fn shows_preview(page: Page) -> bool {
+        matches!(
+            page,
+            Page::Appearance | Page::Icons | Page::Effect | Page::Extras
+        )
     }
 
     /// The group owning `page`, if the page is never a primary entry.
@@ -88,8 +94,8 @@ impl NavItem {
         }
     }
 
-    /// A group matches a search when any of its tabs does, so searching a
-    /// buried control still surfaces the group that owns it.
+    /// Matches the label or any card title, row label, hint and option on the
+    /// page, so searching a buried control still surfaces its owner.
     #[must_use]
     pub fn matches(self, filter: &str) -> bool {
         if filter.is_empty() {
@@ -97,12 +103,12 @@ impl NavItem {
         }
         let own = self.label().to_lowercase().contains(filter);
         match self {
-            NavItem::Page(_) => own,
+            NavItem::Page(p) => own || super::search::page_matches(p, filter),
             NavItem::Group(g) => {
                 own || g
                     .tabs()
                     .iter()
-                    .any(|p| p.title().to_lowercase().contains(filter))
+                    .any(|p| super::search::page_matches(*p, filter))
             }
         }
     }

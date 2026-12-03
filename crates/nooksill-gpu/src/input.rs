@@ -90,6 +90,42 @@ impl Input {
         self.events.push(Event::Text(s.to_owned()));
     }
 
+    /// Copy the selection.
+    ///
+    /// `TextEdit` answers with `OutputCommand::CopyText`, which the frame hands
+    /// to [`crate::clipboard`]; pushing the text here would need a second
+    /// selection parser.
+    pub fn copy(&mut self) {
+        self.events.push(Event::Copy);
+    }
+
+    /// Cut the selection: `TextEdit` deletes it and emits `CopyText`.
+    pub fn cut(&mut self) {
+        self.events.push(Event::Cut);
+    }
+
+    /// Paste `text` at the caret.
+    pub fn paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.events.push(Event::Paste(text.to_owned()));
+    }
+
+    /// Runs a clipboard shortcut; paste reads the system clipboard here
+    /// because a `WM_KEYDOWN` carries no text.
+    pub fn clipboard(&mut self, action: ClipboardAction) {
+        match action {
+            ClipboardAction::Copy => self.copy(),
+            ClipboardAction::Cut => self.cut(),
+            ClipboardAction::Paste => {
+                if let Some(text) = crate::clipboard::get_text() {
+                    self.paste(&text);
+                }
+            }
+        }
+    }
+
     /// IME composition text (pinyin or candidates).
     ///
     /// `TextEdit` inserts the preedit into its buffer, underlines it and marks the
@@ -147,7 +183,71 @@ impl Input {
     }
 }
 
+/// Clipboard shortcut a key combination asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardAction {
+    Copy,
+    Cut,
+    Paste,
+}
+
+/// Win32 virtual-key codes for the clipboard shortcuts.
+const VK_C: u32 = 0x43;
+const VK_V: u32 = 0x56;
+const VK_X: u32 = 0x58;
+const VK_INSERT: u32 = 0x2D;
+const VK_DELETE: u32 = 0x2E;
+
+/// Clipboard action for a virtual key, following the Win32 conventions:
+/// Ctrl+C / Ctrl+X / Ctrl+V plus Ctrl+Insert, Shift+Insert and Shift+Delete.
+///
+/// Alt is ignored: Ctrl+Alt+C is a shortcut of the host application, not a way
+/// to copy less.
+#[must_use]
+pub fn clipboard_action(vk: u32, modifiers: Modifiers) -> Option<ClipboardAction> {
+    match (vk, modifiers.ctrl, modifiers.shift) {
+        (VK_C | VK_INSERT, true, _) => Some(ClipboardAction::Copy),
+        (VK_X, true, _) | (VK_DELETE, _, true) => Some(ClipboardAction::Cut),
+        (VK_V, true, _) | (VK_INSERT, _, true) => Some(ClipboardAction::Paste),
+        _ => None,
+    }
+}
+
+/// `A`..`Z` in VK order, so `0x41..=0x5A` maps by index instead of 26 arms.
+const LETTERS: [egui::Key; 26] = [
+    egui::Key::A,
+    egui::Key::B,
+    egui::Key::C,
+    egui::Key::D,
+    egui::Key::E,
+    egui::Key::F,
+    egui::Key::G,
+    egui::Key::H,
+    egui::Key::I,
+    egui::Key::J,
+    egui::Key::K,
+    egui::Key::L,
+    egui::Key::M,
+    egui::Key::N,
+    egui::Key::O,
+    egui::Key::P,
+    egui::Key::Q,
+    egui::Key::R,
+    egui::Key::S,
+    egui::Key::T,
+    egui::Key::U,
+    egui::Key::V,
+    egui::Key::W,
+    egui::Key::X,
+    egui::Key::Y,
+    egui::Key::Z,
+];
+
 /// VK code to egui key. Only the keys the settings window needs are mapped.
+///
+/// Letters are mapped because every shortcut egui implements (Ctrl+A / Z / Y,
+/// and the Ctrl+K search) arrives as `Event::Key`; `WM_CHAR` cannot express
+/// them. A bare letter key is ignored by `TextEdit`, so typing sees no change.
 #[must_use]
 pub fn map_vk(vk: u32) -> Option<egui::Key> {
     use egui::Key;
@@ -164,6 +264,10 @@ pub fn map_vk(vk: u32) -> Option<egui::Key> {
         0x2E => Key::Delete,
         0x24 => Key::Home,
         0x23 => Key::End,
+        0x21 => Key::PageUp,
+        0x22 => Key::PageDown,
+        VK_INSERT => Key::Insert,
+        0x41..=0x5A => *LETTERS.get((vk - 0x41) as usize)?,
         _ => return None,
     })
 }
@@ -213,6 +317,158 @@ mod tests {
         input.text("a");
         assert_eq!(input.take((10, 10), 1.0).events.len(), 1);
         assert!(input.take((10, 10), 1.0).events.is_empty());
+    }
+
+    /// Every letter must reach egui as `Event::Key`, else Ctrl+A / Ctrl+Z /
+    /// Ctrl+Y and the Ctrl+K search can never fire.
+    #[test]
+    fn letters_map_in_vk_order() {
+        for (i, expected) in LETTERS.iter().enumerate() {
+            assert_eq!(map_vk(0x41 + i as u32), Some(*expected));
+        }
+        assert_eq!(map_vk(0x41), Some(egui::Key::A));
+        assert_eq!(map_vk(0x4B), Some(egui::Key::K));
+        assert_eq!(map_vk(0x5A), Some(egui::Key::Z));
+    }
+
+    /// Keys outside the table stay unmapped so `WM_KEYDOWN` adds no noise.
+    #[test]
+    fn unmapped_keys_return_none() {
+        assert_eq!(map_vk(0x30), None, "digit 0 is not a shortcut here");
+        assert_eq!(map_vk(0x40), None, "just below the letter block");
+        assert_eq!(map_vk(0x5B), None, "just above the letter block");
+        assert_eq!(map_vk(0x70), None, "F1");
+    }
+
+    #[test]
+    fn paging_and_insert_are_mapped() {
+        assert_eq!(map_vk(0x21), Some(egui::Key::PageUp));
+        assert_eq!(map_vk(0x22), Some(egui::Key::PageDown));
+        assert_eq!(map_vk(0x2D), Some(egui::Key::Insert));
+        // Insert and Delete are adjacent VK codes and must not swap.
+        assert_eq!(map_vk(0x2E), Some(egui::Key::Delete));
+    }
+
+    /// Both the modern Ctrl+letter and the traditional Insert family.
+    #[test]
+    fn clipboard_shortcuts_follow_win32_conventions() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let both = Modifiers {
+            ctrl: true,
+            shift: true,
+            command: true,
+            ..Default::default()
+        };
+        let plain = Modifiers::default();
+
+        assert_eq!(clipboard_action(0x43, ctrl), Some(ClipboardAction::Copy));
+        assert_eq!(clipboard_action(0x58, ctrl), Some(ClipboardAction::Cut));
+        assert_eq!(clipboard_action(0x56, ctrl), Some(ClipboardAction::Paste));
+        assert_eq!(clipboard_action(0x2D, ctrl), Some(ClipboardAction::Copy));
+        assert_eq!(clipboard_action(0x2D, shift), Some(ClipboardAction::Paste));
+        assert_eq!(clipboard_action(0x2E, shift), Some(ClipboardAction::Cut));
+        // Unmodified typing must not trigger anything, and Shift+letters are
+        // needed to type capitals.
+        assert_eq!(clipboard_action(0x43, plain), None);
+        assert_eq!(clipboard_action(0x43, shift), None);
+        // Ctrl wins over Shift for Insert, matching Explorer.
+        assert_eq!(clipboard_action(0x2D, both), Some(ClipboardAction::Copy));
+    }
+
+    /// Cut and copy must be separate events: `TextEdit` deletes only on Cut.
+    #[test]
+    fn clipboard_events_reach_egui() {
+        let mut input = Input::default();
+        input.copy();
+        input.cut();
+        input.paste("a\r\nb");
+        input.paste("");
+        let raw = input.take((10, 10), 1.0);
+        assert_eq!(raw.events.len(), 3, "empty paste adds nothing");
+        assert!(matches!(raw.events[0], Event::Copy));
+        assert!(matches!(raw.events[1], Event::Cut));
+        assert!(matches!(&raw.events[2], Event::Paste(s) if s == "a\r\nb"));
+    }
+
+    /// End to end through a real `TextEdit`: Ctrl+A only selects when the
+    /// letter key is mapped, and the selection leaves as `CopyText`, the
+    /// command [`crate::frame`] writes to the clipboard.
+    #[test]
+    fn ctrl_a_then_copy_yields_a_copy_text_command() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("clipboard-test");
+        let mut text = "ab".to_owned();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 120.0));
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let key = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+
+        // Frame 1: create and focus the field, so frame 2 has a target.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+            },
+        );
+        out.textures_delta.clear();
+
+        // Frame 2: Ctrl+A. Without the letter mapping nothing is selected and
+        // the copy below has nothing to send.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![key(egui::Key::A, ctrl)],
+                ..Default::default()
+            },
+            |ui| {
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+            },
+        );
+        out.textures_delta.clear();
+
+        // Frame 3: copy the selection.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![Event::Copy],
+                ..Default::default()
+            },
+            |ui| {
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+            },
+        );
+        out.textures_delta.clear();
+        let copied: Vec<&str> = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copied, ["ab"], "Ctrl+A 必须选中全部，Copy 才拿得到内容");
     }
 
     /// Runs egui for real to prove `Preedit -> Commit` clears the preedit text.

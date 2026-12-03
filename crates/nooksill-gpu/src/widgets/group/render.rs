@@ -15,8 +15,10 @@ impl GroupWindow {
         let title = self.title.clone();
         let kids = self.kids.clone();
         let hover = self.hover;
+        let scroll = self.scroll;
+        let folder = self.open_folder.is_some();
         let released = self.released;
-        let frosted = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         let raw = self.input.take(self.renderer.size(), self.ppp);
 
         // Icon textures must be uploaded in this context. The results are
@@ -44,7 +46,7 @@ impl GroupWindow {
             }
             let fan = self.fan;
             let (kid_actions, dis) = paint(
-                ui, dark, frosted, &title, &kids, &icons, hover, released, &fan,
+                ui, dark, backdrop, &title, &kids, &icons, hover, released, &fan, scroll, folder,
             );
             actions = kid_actions;
             dissolve = dis;
@@ -93,9 +95,11 @@ impl GroupWindow {
 
     /// Hit test: which child is under the cursor.
     pub(super) fn hit_at(&self, x: f32, y: f32) -> Option<usize> {
-        (0..self.kids.len()).find(|&k| match cell_rect(k, self.kids.len(), &self.fan) {
-            Some((cx, cy, cw, ch)) => x >= cx && x <= cx + cw && y >= cy && y <= cy + ch,
-            None => false,
+        (0..self.kids.len()).find(|&k| {
+            match cell_rect_at(k, self.kids.len(), &self.fan, self.scroll) {
+                Some((cx, cy, cw, ch)) => x >= cx && x <= cx + cw && y >= cy && y <= cy + ch,
+                None => false,
+            }
         })
     }
 }

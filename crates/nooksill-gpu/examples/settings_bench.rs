@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let started = Instant::now();
             let _ = frame.render_rgba(&gpu, raw_input((w, h), ppp, time), |ui_ui| {
                 let at = Instant::now();
-                shell_with_frost(ui_ui, &mut state, &mut cfg, &mut out, false);
+                shell_with_frost(ui_ui, &mut state, &mut cfg, &mut out, None);
                 ui_ms = at.elapsed().as_secs_f64() * 1000.0;
             })?;
             let total = started.elapsed().as_secs_f64() * 1000.0;

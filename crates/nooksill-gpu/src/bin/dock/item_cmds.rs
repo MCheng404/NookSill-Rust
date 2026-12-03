@@ -1,6 +1,6 @@
 //! Item commands that open dialogs: rename, new group, new folder.
 
-use super::menu_win::{frost_spec, show_menu};
+use super::menu_win::{frost_spec, frost_spec_scaled, menu_blur, menu_opacity, show_menu};
 use super::satellite::ensure_settings;
 use super::*;
 
@@ -258,7 +258,12 @@ impl App {
             dark,
             self.ppp,
             self.start,
-            frost_spec(&self.dock.cfg, nooksill_gpu::menu::RADIUS),
+            frost_spec_scaled(
+                &self.dock.cfg,
+                nooksill_gpu::menu::RADIUS,
+                menu_blur(&self.dock.cfg),
+            ),
+            menu_opacity(&self.dock.cfg),
         )
         .unwrap_or_else(|e| {
             eprintln!("托盘菜单显示失败：{e}");

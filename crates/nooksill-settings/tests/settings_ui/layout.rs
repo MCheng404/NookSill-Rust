@@ -285,15 +285,21 @@ fn esc_返回上一级而不是关窗() {
     );
 }
 
-/// Every Dock tab renders without a panic, and the live preview stays above
-/// the cards (the sliders still exist below it).
+/// The live preview belongs to Look tabs only; Behaviour tabs keep their
+/// controls without a sketch that cannot show timing or widget changes.
 #[test]
-fn 二级各标签都带预览且内容可见() {
+fn 预览只在外观组且内容可见() {
     let mut h = new_harness();
-    for (tab, label, group) in [
-        (Page::Appearance, "图标大小", NavGroup::Look),
-        (Page::Position, "Dock 位置（居中）", NavGroup::Behaviour),
-        (Page::Effect, "环境烟雾", NavGroup::Look),
+    for (tab, label, group, preview) in [
+        (Page::Appearance, "图标大小", NavGroup::Look, true),
+        (
+            Page::Position,
+            "Dock 位置（居中）",
+            NavGroup::Behaviour,
+            false,
+        ),
+        (Page::Effect, "环境烟雾", NavGroup::Look, true),
+        (Page::Extras, "时钟显示内容", NavGroup::Behaviour, true),
     ] {
         h.state_mut().ui.page = tab;
         h.run();
@@ -302,8 +308,15 @@ fn 二级各标签都带预览且内容可见() {
             h.query_all_by_label(label).count() >= 1,
             "{tab:?} 的控件应仍在"
         );
+        // The caption is gone; presence is visible as the first control being
+        // pushed below the preview canvas instead of sitting under the header.
+        let top = h.get_by_label(label).rect().top();
+        if preview {
+            assert!(top > 200.0, "{tab:?} 应显示预览并把控件下推，top={top}");
+        } else {
+            assert!(top < 200.0, "{tab:?} 不应显示预览，top={top}");
+        }
     }
-    assert!(h.query_all_by_label("实时预览").count() >= 1);
 }
 
 /// Autostart uses the same pill switch (`Role::Switch`) as config keys, and
@@ -349,7 +362,7 @@ fn 控件右边缘对齐() {
         .get_by_role_and_label(egui::Role::Switch, "控制中心")
         .rect();
     let combo = h
-        .get_by_role_and_label(egui::Role::ComboBox, "小组件位置")
+        .get_by_role_and_label(egui::Role::ComboBox, "组件位置")
         .rect();
     assert!(
         (toggle.right() - combo.right()).abs() < 1.0,
@@ -357,4 +370,117 @@ fn 控件右边缘对齐() {
         toggle.right(),
         combo.right()
     );
+}
+
+/// A settings edit is the explicit signal to unfold a preview the user
+/// scrolled away; folding itself is driven by the scroll offset.
+#[test]
+fn 设置操作会展开折叠的预览() {
+    let mut h = new_harness();
+    h.state_mut().ui.page = Page::Appearance;
+    h.run(); // let the page settle before folding
+    h.state_mut().ui.preview_folded = true;
+    h.run();
+    assert!(h.state().ui.preview_folded);
+
+    h.get_by_label("来源").click();
+    h.run();
+    assert!(!h.state().ui.preview_folded, "改设置后应重新展开预览");
+}
+
+/// Content search surfaces a control that is not a navigation label, and the
+/// result row restores the owning group and tab strip on click.
+#[test]
+fn 搜索能找到非导航文案并跳到对应页() {
+    let mut h = new_harness();
+    h.state_mut().ui.nav_filter = "倒影".to_owned();
+    h.run();
+    h.get_by_role_and_label(egui::Role::Tab, "图标倒影").click();
+    h.run();
+
+    assert_eq!(h.state().ui.page, Page::Effect);
+    assert_eq!(h.state().ui.sub, Some(NavGroup::Look));
+    assert_eq!(
+        h.query_all_by_label("倒影大小").count(),
+        1,
+        "跳转后应能看到该页的控件"
+    );
+}
+
+fn press_key(h: &mut egui_kittest::Harness<'_, super::common::St>, key: egui::Key) {
+    let event = |pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Press and release in one batch: the harness runs several frames per
+    // `run()`, and a held key would otherwise repeat the navigation.
+    h.input_mut().events.push(event(true));
+    h.input_mut().events.push(event(false));
+    h.run();
+}
+
+/// Tab reaches the self-drawn nav rows; arrows move focus and Enter activates.
+#[test]
+fn 方向键与回车可以操作导航() {
+    let mut h = new_harness();
+    h.get_by_role_and_label(egui::Role::Tab, "关于").click();
+    h.run();
+    assert_eq!(h.state().ui.page, Page::About);
+    assert_eq!(
+        h.state().ui.nav_cursor,
+        None,
+        "鼠标点击不应留下键盘光标描边"
+    );
+
+    press_key(&mut h, egui::Key::ArrowDown);
+    assert_eq!(h.state().ui.nav_cursor, Some(0));
+    press_key(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().ui.nav_cursor, None);
+    // About is the last primary row; Down wraps to the Look group.
+    assert_eq!(h.state().ui.sub, Some(NavGroup::Look));
+    assert_eq!(h.state().ui.page, Page::Appearance);
+}
+
+/// Inside a group, arrows walk tabs plus the back row; Left returns to the
+/// primary column without a pointer.
+#[test]
+fn 分组内方向键切换标签与返回() {
+    let mut h = new_harness();
+    h.get_by_role_and_label(egui::Role::Tab, "外观与质感")
+        .click();
+    h.run();
+    h.get_by_role_and_label(egui::Role::Tab, "效果").click();
+    h.run();
+    assert_eq!(h.state().ui.page, Page::Effect);
+
+    press_key(&mut h, egui::Key::ArrowDown);
+    press_key(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().ui.page, Page::Icons);
+
+    press_key(&mut h, egui::Key::ArrowLeft);
+    assert_eq!(h.state().ui.sub, None, "左方向键应返回一级导航");
+}
+
+/// A theme switch restores egui's default style; labels must stay read-only
+/// across frames, while `TextEdit` keeps its own selection.
+#[test]
+fn 主题切换后文案仍不可选中() {
+    let mut h = new_harness();
+    h.run();
+    h.ctx.set_theme(egui::Theme::Light);
+    h.run();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let style = h.ctx.style_of(theme);
+        assert!(
+            !style.interaction.selectable_labels,
+            "{theme:?}: 标签不应可选中"
+        );
+        assert!(
+            !style.interaction.multi_widget_text_select,
+            "{theme:?}: 跨控件拖选应关闭"
+        );
+    }
 }

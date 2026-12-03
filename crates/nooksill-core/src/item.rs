@@ -71,6 +71,64 @@ impl ItemKind {
     }
 }
 
+/// How a folder's contents are ordered.
+///
+/// Codes match the high bits of `appmode` (upstream v2.9.0 `FV_SORT`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FolderSort {
+    /// Most recently modified first (default).
+    #[default]
+    Modified = 0,
+    /// Natural, case-insensitive name order.
+    Name = 1,
+    /// Folders first, then by extension.
+    Kind = 2,
+}
+
+impl FolderSort {
+    #[must_use]
+    pub const fn from_code(v: i32) -> Self {
+        match v & 3 {
+            1 => Self::Name,
+            2 => Self::Kind,
+            _ => Self::Modified,
+        }
+    }
+
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        self as i32
+    }
+}
+
+/// How a folder opens from the Dock.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FolderView {
+    /// Follow the global `FolderGrid` / `FolderFan` switches.
+    #[default]
+    Auto = 0,
+    /// Arc / column fan.
+    Arc = 1,
+    /// Grid panel.
+    Grid = 2,
+}
+
+impl FolderView {
+    #[must_use]
+    pub const fn from_code(v: i32) -> Self {
+        match v & 3 {
+            1 => Self::Arc,
+            2 => Self::Grid,
+            _ => Self::Auto,
+        }
+    }
+
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        self as i32
+    }
+}
+
 /// One dock item.
 ///
 /// The first half holds persisted fields (written to the ini), the second half
@@ -138,6 +196,43 @@ impl Item {
     #[must_use]
     pub fn launchpad() -> Self {
         Self::new(ItemKind::File, crate::i18n::t("Launchpad"), LAUNCHPAD_PATH)
+    }
+
+    /// Folder ordering stored in `appmode` bits 8..10.
+    ///
+    /// Upstream v2.9.0 packs per-folder view settings into the free high bits;
+    /// the low byte still means "web app window" for URL items.
+    #[must_use]
+    pub const fn folder_sort(&self) -> FolderSort {
+        FolderSort::from_code((self.app_mode >> 8) & 3)
+    }
+
+    /// `true` = ascending; the default is newest first.
+    #[must_use]
+    pub const fn folder_asc(&self) -> bool {
+        (self.app_mode >> 10) & 1 != 0
+    }
+
+    /// Per-folder view override.
+    #[must_use]
+    pub const fn folder_view(&self) -> FolderView {
+        FolderView::from_code((self.app_mode >> 11) & 3)
+    }
+
+    fn set_folder_bits(&mut self, clear: i32, shift: i32, value: i32) {
+        self.app_mode = (self.app_mode & !(clear << shift)) | ((value & clear) << shift);
+    }
+
+    pub fn set_folder_sort(&mut self, sort: FolderSort) {
+        self.set_folder_bits(3, 8, sort.code());
+    }
+
+    pub fn set_folder_asc(&mut self, asc: bool) {
+        self.set_folder_bits(1, 10, i32::from(asc));
+    }
+
+    pub fn set_folder_view(&mut self, view: FolderView) {
+        self.set_folder_bits(3, 11, view.code());
     }
 
     /// Parse a `type|appmode|name|path|icon_src|fit|args` line.
@@ -367,5 +462,22 @@ mod tests {
         let back = Item::parse_line(&line).expect("a built-in entry is a normal file item");
         assert_eq!(back.path, LAUNCHPAD_PATH);
         assert_eq!(back.name, it.name);
+    }
+
+    #[test]
+    fn folder_bits_roundtrip_without_touching_appmode_low_byte() {
+        let mut it = Item::new(ItemKind::Folder, "f", r"C:\f");
+        it.app_mode = 1; // keep a hypothetical low-byte flag
+        it.set_folder_sort(FolderSort::Kind);
+        it.set_folder_asc(true);
+        it.set_folder_view(FolderView::Grid);
+        assert_eq!(it.folder_sort(), FolderSort::Kind);
+        assert!(it.folder_asc());
+        assert_eq!(it.folder_view(), FolderView::Grid);
+        assert_eq!(it.app_mode & 0xff, 1);
+        let back = Item::parse_line(&it.to_line()).expect("folder line");
+        assert_eq!(back.folder_sort(), FolderSort::Kind);
+        assert!(back.folder_asc());
+        assert_eq!(back.folder_view(), FolderView::Grid);
     }
 }

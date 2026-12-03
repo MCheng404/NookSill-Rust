@@ -106,6 +106,12 @@ jobs:
         shell: bash
         run: ./scripts/package.sh
 
+      - name: verify portable zip
+        shell: bash
+        run: |
+          zip="dist/NookSill-$(tr -d '[:space:]' < target/$TARGET/debug/NOOKSILL_VERSION)-win64-debug.zip"
+          python scripts/verify-portable-zip.py "$zip" --run-probe
+
       - name: read version
         id: ver
         shell: bash
@@ -122,14 +128,13 @@ jobs:
           echo "publish mode: $mode"
 
       # 产物无条件上传：即便是"仅 Actions"模式，测试也要有东西可下。
-      # 给的是 .exe 与 .sha256 两个裸文件 —— GitHub 的 artifact 存储内部
-      # 仍然是 zip 容器（它的机制，改不了），但下载解出来的就是这两个文件。
+      # 给的是可直接解压运行的 zip 与校验和两个文件。
       - uses: actions/upload-artifact@v6
         with:
           name: NookSill-${{ steps.ver.outputs.value }}-win64-debug
           path: |
-            dist/NookSill-${{ steps.ver.outputs.value }}-win64-debug.exe
-            dist/NookSill-${{ steps.ver.outputs.value }}-win64-debug.exe.sha256
+            dist/NookSill-${{ steps.ver.outputs.value }}-win64-debug.zip
+            dist/NookSill-${{ steps.ver.outputs.value }}-win64-debug.zip.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -144,8 +149,8 @@ jobs:
         run: |
           set -euo pipefail
           tag=dev
-          exe="dist/NookSill-$VERSION-win64-debug.exe"
-          sum="$exe.sha256"
+          zip="dist/NookSill-$VERSION-win64-debug.zip"
+          sum="$zip.sha256"
           sha8="${GITHUB_SHA:0:8}"
 
           {
@@ -178,7 +183,7 @@ jobs:
             --prerelease \
             --title "Development build $VERSION" \
             --notes-file debug-notes.md \
-            "$exe" "$sum"
+            "$zip" "$sum"
 
   release:
     name: release
@@ -210,6 +215,12 @@ jobs:
         shell: bash
         run: ./scripts/package.sh --release
 
+      - name: verify portable zip
+        shell: bash
+        run: |
+          zip="dist/NookSill-${{ steps.ver.outputs.version }}-win64.zip"
+          python scripts/verify-portable-zip.py "$zip" --run-probe
+
       # FluentSetup takes a folder, not an exe: stage the bare dock binary in
       # the path fluentsetup.json expects, then build the Windows 11-style
       # Setup.exe from the same source the portable release ships.
@@ -217,7 +228,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p installer/bin
+          rm -f installer/bin/nooksill-menu-hook-*.dll
           cp "dist/NookSill-${{ steps.ver.outputs.version }}-win64.exe" installer/bin/nooksill-dock.exe
+          cp "$(ls -t dist/nooksill-menu-hook-*.dll | head -1)" installer/bin/
 
       - name: set up FluentSetup
         uses: MCheng404/FluentSetup@latest
@@ -242,10 +255,10 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           name: NookSill ${{ steps.ver.outputs.version }}
-          # 裸 exe + 校验和，不打 zip。
+          # 可直接解压运行的可移植 zip + 校验和；Setup.exe 仍单独提供。
           files: |
-            dist/*.exe
-            dist/*.sha256
+            dist/*.zip
+            dist/*.zip.sha256
             dist/setup/*.exe
           body_path: notes.md
           # 正式版：不是草稿、不是预发布，并抢下 "Latest" 角标。

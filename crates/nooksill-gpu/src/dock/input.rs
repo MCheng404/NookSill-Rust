@@ -4,4 +4,5 @@ use super::*;
 
 mod drag;
 mod events;
+pub(super) mod gap;
 mod hit;

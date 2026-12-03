@@ -108,14 +108,31 @@ impl LaunchpadWindow {
                     out.push(nooksill_core::i18n::t("Delete this group").into());
                 }
             }
+            Some(MenuState::FolderItem(_, _)) => {
+                out.push(nooksill_core::i18n::t("Move out").into());
+            }
             None => {}
         }
         out
     }
 
+    /// Index of the destructive entry of the open menu, if any.
+    ///
+    /// The painter colours that row; deriving it here keeps `paint` from
+    /// comparing translated labels, which breaks under a language switch.
+    pub(super) fn menu_danger(&self) -> Option<usize> {
+        match self.menu? {
+            // "Remove from Launchpad" is the last entry of an app's menu only.
+            MenuState::Cell(idx) if matches!(self.lp.top().get(idx), Some(Top::App(_))) => {
+                self.menu_items().len().checked_sub(1)
+            }
+            _ => None,
+        }
+    }
+
     /// Runs the menu item at index `i`.
     pub(super) fn run_menu_item(&mut self, i: usize) {
-        if std::env::var("NOOKSILL_LP_TRACE").is_ok() {
+        if lp_trace() {
             eprintln!("[lp] 菜单项 {i}，作用于 {:?}", self.menu);
         }
         let Some(state) = self.menu else { return };
@@ -123,6 +140,21 @@ impl LaunchpadWindow {
         let Some(label) = labels.get(i).map(String::as_str) else {
             return;
         };
+        if let MenuState::FolderItem(fi, k) = state {
+            if label == nooksill_core::i18n::t("Move out")
+                && self.lp.take_from_folder(fi, k, TakeOut::ToTop)
+            {
+                self.dirty_save = true;
+                // A folder with one item left is dissolved by the model, so
+                // the panel would point at nothing.
+                if self.lp.folders().get(fi).is_some_and(|f| f.apps.len() <= 1) {
+                    self.open_folder = None;
+                }
+            }
+            self.menu = None;
+            self.next_repaint = Instant::now();
+            return;
+        }
         if let MenuState::Color(ai, top) = state {
             if label == nooksill_core::i18n::t("(Back)") {
                 self.menu = Some(if top {
@@ -151,8 +183,8 @@ impl LaunchpadWindow {
         if let MenuState::Tag(ti) = state {
             match label {
                 _ if label == nooksill_core::i18n::t("Rename…") => {
-                    self.rename_buf = self.lp.tags().get(ti).cloned().unwrap_or_default();
-                    self.renaming = Some(RenameTarget::Tag(ti));
+                    let name = self.lp.tags().get(ti).cloned().unwrap_or_default();
+                    self.begin_rename(RenameTarget::Tag(ti), &name);
                 }
                 // The guard is equivalent to the if body (a false guard falls
                 // through to `_` as well), and `remove_tag` only runs once.
@@ -238,8 +270,8 @@ impl LaunchpadWindow {
         match label {
             _ if label == nooksill_core::i18n::t("Open") => self.activate_top(idx),
             _ if label == nooksill_core::i18n::t("Rename…") => {
-                self.rename_buf = self.lp.name_of(self.lp.top()[idx]).to_owned();
-                self.renaming = Some(RenameTarget::Cell(idx));
+                let name = self.lp.name_of(self.lp.top()[idx]).to_owned();
+                self.begin_rename(RenameTarget::Cell(idx), &name);
             }
             _ if label == nooksill_core::i18n::t("Add to Dock") => {
                 if let Some(Top::App(ai)) = self.lp.top().get(idx).copied() {
@@ -299,6 +331,7 @@ impl LaunchpadWindow {
             }
         }
         self.rename_buf.clear();
+        self.rename_cur = 0;
         self.next_repaint = Instant::now();
     }
 

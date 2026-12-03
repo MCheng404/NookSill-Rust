@@ -43,21 +43,11 @@ pub(super) fn draw_folder_panel(
     hits: &mut HitList,
 ) {
     let painter = ui.painter().clone();
-    let tc = if dark {
-        Color32::from_rgba_unmultiplied(240, 240, 245, 255)
-    } else {
-        Color32::from_rgba_unmultiplied(28, 28, 34, 255)
-    };
-    let sub = if dark {
-        Color32::from_rgba_unmultiplied(200, 202, 214, 255)
-    } else {
-        Color32::from_rgba_unmultiplied(90, 94, 108, 255)
-    };
-    let hover_bg = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 46)
-    } else {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 34)
-    };
+    let t = nooksill_core::theme::tokens(dark);
+    let tc = Color32::from_rgb(t.ink[0], t.ink[1], t.ink[2]);
+    let sub = Color32::from_rgb(t.ink_sub[0], t.ink_sub[1], t.ink_sub[2]);
+    let hover_bg =
+        Color32::from_rgba_unmultiplied(t.line[0], t.line[1], t.line[2], t.hover_alpha + 16);
 
     let members = &lp.folders()[fi].apps;
     let pc = members.len().clamp(1, 5);

@@ -4,6 +4,11 @@ use super::drag::dock_cursor;
 use super::sys::{arm_mouse_leave, dock_ptr, physical_xy};
 use super::*;
 
+/// Shift flag carried by the mouse message, not the thread's key queue.
+fn shift_from_mouse(wparam: WPARAM) -> bool {
+    (wparam.0 as u32 & MK_SHIFT.0) != 0
+}
+
 /// Mouse message position mapped into the dock's logical axes.
 fn logical_xy(dock: *mut Dock, lparam: LPARAM) -> (f32, f32) {
     let (px, py) = physical_xy(lparam);
@@ -19,6 +24,11 @@ pub(super) unsafe extern "system" fn wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Non-layered frost modes hit-test the whole rect; give clear pixels back.
+    // The bar needs this most: its hover strip and reflection margin are clear.
+    if let Some(hit) = nooksill_gpu::present::hit::nchittest(hwnd, msg, lparam) {
+        return hit;
+    }
     match msg {
         // The tray icon was clicked. The window procedure only holds a `Dock`
         // pointer, so the click is recorded for the main loop: opening a menu
@@ -59,9 +69,11 @@ pub(super) unsafe extern "system" fn wndproc(
                 unsafe {
                     (*ptr).mouse = (u, v);
                     (*ptr).hover = true;
-                    // Feed the move to the drag state machine while a button is
-                    // held; it returns early when nothing is pressed.
-                    (*ptr).drag_to(u, v);
+                    // A gap drag owns the pointer while it lasts; otherwise
+                    // feed the move to the item drag state machine.
+                    if !(*ptr).gap_move(u) {
+                        (*ptr).drag_to(u, v);
+                    }
                     (*ptr).mark_dirty();
                 }
                 // The cursor has to be set here too: while a button is held
@@ -150,13 +162,20 @@ pub(super) unsafe extern "system" fn wndproc(
             let ptr = dock_ptr(hwnd);
             let (u, v) = logical_xy(ptr, lparam);
             if !ptr.is_null() {
-                // `SetCapture` on a hit: all later mouse messages come here,
-                // so the button-up is not lost when the pointer leaves the
-                // window. Shift must be read **at press time**: the user may
-                // already have released it at button-up, and Shift+click
-                // means "open a second instance".
-                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                if unsafe { (*ptr).press_at(u, v, shift) } {
+                // The dock never takes focus, so its thread queue does not
+                // see Shift presses aimed at the foreground app. Use the flag
+                // the mouse message carried at press time.
+                let shift = shift_from_mouse(wparam);
+                let want_capture = unsafe {
+                    // The gap handle sits between the bar and the strip and is
+                    // tested before any item.
+                    if (*ptr).gap_press(u, v) {
+                        true
+                    } else {
+                        (*ptr).press_at(u, v, shift)
+                    }
+                };
+                if want_capture {
                     unsafe {
                         let _ = SetCapture(hwnd);
                     }
@@ -175,8 +194,10 @@ pub(super) unsafe extern "system" fn wndproc(
                     // window, and that branch calls `cancel_drag()`, which
                     // clears `press` before `release_at()` ever runs.
                     // Widget cards sit outside the bar, not in an item slot,
-                    // so they are hit tested first.
-                    if let Some(kind) = (*ptr).widget_at(u, v) {
+                    // so they are hit tested first. A gap drag ends here
+                    // without producing a click.
+                    if (*ptr).gap_release() {
+                    } else if let Some(kind) = (*ptr).widget_at(u, v) {
                         (*ptr).click_widget(kind);
                     } else {
                         // Only record which item was hit; the launch happens
@@ -245,6 +266,17 @@ pub(super) unsafe extern "system" fn wndproc(
             }
             LRESULT(0)
         }
+        // Foreground or popup-menu change: the Dock may have to step below a
+        // panel. Work happens in the main loop, where `SetWindowPos` is safe.
+        nooksill_platform::overlay::WM_APP_OVERLAY => {
+            let ptr = dock_ptr(hwnd);
+            if !ptr.is_null() {
+                unsafe {
+                    (*ptr).overlay_check = true;
+                }
+            }
+            LRESULT(0)
+        }
         // A system dark mode switch (`ImmersiveColorSet`) must take effect
         // **immediately**: a theme read only at startup leaves the Dock light
         // until the next restart.
@@ -294,7 +326,13 @@ pub(super) unsafe extern "system" fn wndproc(
             let (u, v) = logical_xy(ptr, lparam);
             if !ptr.is_null() {
                 unsafe {
-                    (*ptr).request_menu(u, v);
+                    // The input-method card has no item behind it: its menu is
+                    // the same for left and right click.
+                    if (*ptr).widget_at(u, v) == Some(nooksill_core::layout::WidgetKind::Ime) {
+                        (*ptr).click_widget(nooksill_core::layout::WidgetKind::Ime);
+                    } else {
+                        (*ptr).request_menu(u, v);
+                    }
                 }
             }
             LRESULT(0)
@@ -310,5 +348,18 @@ pub(super) unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_comes_from_mouse_flags() {
+        assert!(shift_from_mouse(WPARAM(MK_SHIFT.0 as usize)));
+        assert!(shift_from_mouse(WPARAM((MK_SHIFT.0 | 0x0001) as usize)));
+        assert!(!shift_from_mouse(WPARAM(0x0001)));
+        assert!(!shift_from_mouse(WPARAM(0)));
     }
 }

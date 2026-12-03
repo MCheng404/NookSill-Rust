@@ -139,6 +139,28 @@ pub const fn to_colorref(c: Argb) -> u32 {
     ((blue(c) as u32) << 16) | ((green(c) as u32) << 8) | (red(c) as u32)
 }
 
+/// WCAG relative luminance of an opaque sRGB triplet.
+#[must_use]
+pub fn relative_luminance([r, g, b]: [u8; 3]) -> f32 {
+    let channel = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+/// WCAG contrast ratio between two opaque sRGB triplets, from 1 to 21.
+#[must_use]
+pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +201,13 @@ mod tests {
         assert_eq!(hsv_to_rgb(240.0, 1.0, 1.0), (0, 0, 255));
         assert_eq!(hsv_to_rgb(360.0, 1.0, 1.0), (255, 0, 0));
         assert_eq!(hsv_to_rgb(0.0, 0.0, 0.5), (128, 128, 128));
+    }
+
+    #[test]
+    fn contrast_ratio_matches_wcag_endpoints() {
+        assert!((contrast_ratio([0, 0, 0], [255, 255, 255]) - 21.0).abs() < 0.01);
+        assert!((contrast_ratio([120, 120, 120], [120, 120, 120]) - 1.0).abs() < 0.01);
+        assert!(contrast_ratio([28, 28, 34], [246, 247, 250]) > 4.5);
     }
 
     #[test]

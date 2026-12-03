@@ -24,20 +24,17 @@ impl CcWindow {
         };
         match tile {
             // WiFi goes through the WLAN software radio; the hardware switch
-            // still wins when it is off.
+            // still wins when it is off. The probe runs on a worker so the
+            // panel stays responsive while the radio stack answers.
             Tile::Wifi => {
                 let on = self.toggles.wifi.as_ref().is_some_and(|w| w.on);
-                if nooksill_platform::radio::set_wifi(!on) {
-                    self.refresh_toggles();
-                }
+                self.request_radio(Command::Wifi(!on));
             }
             // Bluetooth has no Win32 switch: the WinRT radio stack may ask
             // for permission on the first toggle.
             Tile::Bluetooth => {
                 let on = self.toggles.bt_on.unwrap_or(false);
-                if nooksill_platform::radio::set_bluetooth(!on) {
-                    self.refresh_toggles();
-                }
+                self.request_radio(Command::Bluetooth(!on));
             }
             // Hotspot has no stable public API; open the system panel.
             Tile::Hotspot => {
@@ -76,12 +73,14 @@ impl CcWindow {
         self.next_repaint = Instant::now();
     }
 
+    /// Queues a radio probe; the worker posts the result back to this window.
+    fn request_radio(&mut self, command: Command) {
+        self.radio.request(self.hwnd, command);
+    }
+
     /// Re-reads the radio and location state after a toggle or on open.
     pub(super) fn refresh_toggles(&mut self) {
-        self.toggles.wifi = nooksill_platform::radio::wifi_state();
-        self.toggles.bt_on = nooksill_platform::radio::bluetooth_state();
-        self.toggles.location_on = nooksill_platform::radio::location_state();
-        self.next_repaint = Instant::now();
+        self.request_radio(Command::Snapshot);
     }
 
     /// Maps an x position inside the brightness strip to 0..100.
@@ -127,6 +126,13 @@ impl CcWindow {
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         match msg {
+            radio::WM_APP_RADIO => {
+                if let Some(next) = self.radio.take() {
+                    self.toggles = next;
+                    self.next_repaint = Instant::now();
+                }
+                Some(LRESULT(0))
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = client_pos(lparam, self.ppp);
                 let p = egui::pos2(x, y);

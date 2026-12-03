@@ -1,56 +1,54 @@
-//! Extras page: clock, reflection, widgets, browser.
+//! Widgets page: clock, widget strip, widget look and related utilities.
 
 use egui::Ui;
 use nooksill_core::config::Key;
 
-use super::options::BROWSER_OPTS;
-use super::widgets::{button, card, combo, slider, toggle, Ctx};
+use super::options::{
+    BROWSER_OPTS, CLOCK_SHOW_OPTS, DATE_FMT_OPTS, TRAY_APPS_LAYOUT_OPTS, TRAY_LIST_OVERFLOW_OPTS,
+    WIDGET_THEME_OPTS,
+};
+use super::widgets::{button, card, color_row, combo, slider, toggle, Ctx};
 use super::Command;
 
 pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
-    card(
-        ctx,
-        ui,
-        nooksill_core::i18n::t("Dock extras"),
-        "",
-        |ctx, ui| {
-            toggle(
-                ctx,
-                ui,
-                Key::Clock,
-                nooksill_core::i18n::t("Show time and date on the right of the Dock"),
-                nooksill_core::i18n::t("Refreshes every 30 seconds at almost no cost"),
-            );
-            toggle(
-                ctx,
-                ui,
-                Key::Reflect,
-                nooksill_core::i18n::t("Icon reflection"),
-                nooksill_core::i18n::t("Only effective when docked at the bottom"),
-            );
-            slider(
-                ctx,
-                ui,
-                Key::REFL_SIZE,
-                nooksill_core::i18n::t("Reflection size"),
-                " %",
-            );
-            slider(
-                ctx,
-                ui,
-                Key::REFL_GAP,
-                nooksill_core::i18n::t("Reflection gap"),
-                " px",
-            );
-            slider(
-                ctx,
-                ui,
-                Key::REFL_OPACITY,
-                nooksill_core::i18n::t("Reflection opacity"),
-                " %",
-            );
-        },
-    );
+    card(ctx, ui, nooksill_core::i18n::t("Clock"), "", |ctx, ui| {
+        toggle(
+            ctx,
+            ui,
+            Key::Clock,
+            nooksill_core::i18n::t("Show time and date on the right of the Dock"),
+            nooksill_core::i18n::t("Refreshes every 30 seconds at almost no cost"),
+        );
+        // Clock details sit right under the switch that owns them.
+        combo(
+            ctx,
+            ui,
+            Key::CLOCK_SHOW,
+            nooksill_core::i18n::t("Clock content"),
+            CLOCK_SHOW_OPTS,
+        );
+        combo(
+            ctx,
+            ui,
+            Key::DATE_FMT,
+            nooksill_core::i18n::t("Date format"),
+            DATE_FMT_OPTS,
+        );
+        toggle(
+            ctx,
+            ui,
+            Key::CLOCK_WEEK,
+            nooksill_core::i18n::t("Show weekday"),
+            "",
+        );
+        toggle(
+            ctx,
+            ui,
+            Key::CLOCK_SEC,
+            nooksill_core::i18n::t("Show seconds"),
+            nooksill_core::i18n::t("Refreshes every second with a small cost"),
+        );
+    });
 
     card(
         ctx,
@@ -88,6 +86,47 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 nooksill_core::i18n::t("System tray widget"),
                 nooksill_core::i18n::t("Show or hide the tray card on the widget strip"),
             );
+            toggle(
+                ctx,
+                ui,
+                Key::DESK_W,
+                nooksill_core::i18n::t("Return to desktop widget"),
+                nooksill_core::i18n::t(
+                    "Click to show the desktop; click again to restore the windows",
+                ),
+            );
+            toggle(
+                ctx,
+                ui,
+                Key::IME_W,
+                nooksill_core::i18n::t("Input method widget"),
+                nooksill_core::i18n::t(
+                    "Right-click for the on-screen keyboard, emoji panel and layouts",
+                ),
+            );
+            combo(
+                ctx,
+                ui,
+                Key::TRAY_APPS_LAYOUT,
+                nooksill_core::i18n::t("Tray layout"),
+                TRAY_APPS_LAYOUT_OPTS,
+            );
+            if ctx.cfg.get_i32(Key::TRAY_APPS_LAYOUT) == 0 {
+                combo(
+                    ctx,
+                    ui,
+                    Key::TRAY_LIST_OVERFLOW,
+                    nooksill_core::i18n::t("List overflow"),
+                    TRAY_LIST_OVERFLOW_OPTS,
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::TRAY_LIST_ROWS,
+                    nooksill_core::i18n::t("List row limit (0 = all)"),
+                    "",
+                );
+            }
             toggle(
                 ctx,
                 ui,
@@ -180,6 +219,83 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 ui,
                 nooksill_core::i18n::t("Open Notes…"),
                 Command::OpenNotes,
+            );
+        },
+    );
+
+    // Widget look lives with the widgets it styles, not with the Dock bar.
+    card(
+        ctx,
+        ui,
+        nooksill_core::i18n::t("Widget appearance"),
+        nooksill_core::i18n::t(
+            "0 follows the bar. Card plate, radius and strip gap are independent.",
+        ),
+        |ctx, ui| {
+            combo(
+                ctx,
+                ui,
+                Key::WIDGET_THEME,
+                nooksill_core::i18n::t("Widget theme"),
+                WIDGET_THEME_OPTS,
+            );
+            slider(
+                ctx,
+                ui,
+                Key::WIDGET_OPACITY,
+                nooksill_core::i18n::t("Card opacity"),
+                " %",
+            );
+            slider(
+                ctx,
+                ui,
+                Key::WIDGET_RADIUS,
+                nooksill_core::i18n::t("Card corner radius"),
+                " px",
+            );
+            slider(
+                ctx,
+                ui,
+                Key::WIDGET_GAP,
+                nooksill_core::i18n::t("Strip member gap"),
+                " px",
+            );
+            slider(
+                ctx,
+                ui,
+                Key::W_DOCK_GAP,
+                nooksill_core::i18n::t("Bar to widget gap"),
+                " %",
+            );
+            toggle(
+                ctx,
+                ui,
+                Key::W_OP_ON,
+                nooksill_core::i18n::t("Custom widget strip opacity"),
+                nooksill_core::i18n::t("Off follows the Dock bar opacity"),
+            );
+            if ctx.cfg.get_i32(Key::W_OP_ON) != 0 {
+                slider(
+                    ctx,
+                    ui,
+                    Key::W_OP,
+                    nooksill_core::i18n::t("Widget strip opacity"),
+                    " %",
+                );
+            }
+            color_row(
+                ctx,
+                ui,
+                Key::W_FILL_D,
+                nooksill_core::i18n::t("Widget fill colour (dark mode)"),
+                nooksill_core::i18n::t("Icons and primary text on widget cards"),
+            );
+            color_row(
+                ctx,
+                ui,
+                Key::W_FILL_L,
+                nooksill_core::i18n::t("Widget fill colour (light mode)"),
+                nooksill_core::i18n::t("Icons and primary text on widget cards"),
             );
         },
     );

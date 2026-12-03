@@ -11,6 +11,7 @@ impl Dock {
             // the first scan. `set_pinned` fixes the split later.
             pinned: items.len(),
             widget_click: None,
+            overlay_check: false,
             open_launchpad: false,
             sysinfo: nooksill_platform::SysInfo::default(),
             cfg,
@@ -38,6 +39,8 @@ impl Dock {
             drag: None,
             sep: None,
             sep_dirty: false,
+            gap: None,
+            gap_dirty: false,
             moved: false,
             order_changed: false,
             pending_moves: Vec::new(),

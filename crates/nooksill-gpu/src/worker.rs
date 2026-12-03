@@ -4,7 +4,7 @@
 //! is periodic, disk writes must stay ordered. Results come back over
 //! `std::sync::mpsc` and the UI thread only ever does `try_recv`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -230,12 +230,14 @@ mod icons;
 mod open;
 mod sampler;
 mod scan;
+mod tray;
 use self::icons::icon_thread;
 
 pub use self::disk::{DiskWriter, WriteJob};
 pub use self::open::{OpenJob, Opener};
 pub use self::sampler::SysSampler;
 pub use self::scan::{ScanInput, ScanOutput, Scanner};
+pub use self::tray::{TrayList, TrayLoader};
 
 #[cfg(test)]
 mod tests {

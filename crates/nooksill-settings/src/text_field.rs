@@ -51,6 +51,8 @@ pub struct FieldOpts<'a> {
     pub trailing: Option<&'a str>,
     /// Shows a clear button while non-empty.
     pub clearable: bool,
+    /// Row label that names this field for screen readers and kittest.
+    pub label: Option<Id>,
 }
 
 /// Draw a field shell, returning whether the text changed.
@@ -194,7 +196,7 @@ pub fn text_field(
             .layout(Layout::left_to_right(Align::Center)),
     );
     let hint = hint_for(focused, text.is_empty(), opts.hint);
-    let resp = inner.add_sized(
+    let mut resp = inner.add_sized(
         text_rect.size(),
         egui::TextEdit::singleline(text)
             .hint_text(hint)
@@ -203,6 +205,9 @@ pub fn text_field(
             .align(Align2::LEFT_CENTER)
             .desired_width(text_rect.width()),
     );
+    if let Some(label) = opts.label {
+        resp = resp.labelled_by(label);
+    }
     resp.changed() || cleared
 }
 

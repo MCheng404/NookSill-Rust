@@ -38,6 +38,7 @@ pub fn app_icon() -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     (!icon.0.is_null()).then_some(icon)
 }
 
+pub mod clipboard;
 pub mod cursor;
 pub mod dock;
 pub mod drop_target;
@@ -50,6 +51,7 @@ pub mod input;
 pub mod launchpad_win;
 pub mod mem;
 pub mod menu;
+pub mod menu_hook;
 pub mod offscreen;
 pub mod perf;
 pub mod popup;
@@ -79,6 +81,7 @@ pub use widgets::notes as note_win;
 pub use widgets::resource as resmon_win;
 pub use widgets::style as panel_style;
 pub use widgets::timer as tool_win;
+pub use widgets::tray as tray_win;
 
 pub use dock::{Dock, DockItem};
 pub use frame::{FrameOutcome, FrameRenderer};

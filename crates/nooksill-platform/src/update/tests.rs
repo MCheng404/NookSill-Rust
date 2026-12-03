@@ -20,6 +20,7 @@ fn release(tag: &str, pre: bool) -> Release {
         version: Version::parse(tag).unwrap(),
         notes: String::new(),
         exe: asset("a.exe", "u"),
+        archive: false,
         sha256: None,
         prerelease: pre,
     }
@@ -262,11 +263,16 @@ fn sha256_matches_known_vector() {
 fn silent_swap_never_restarts_the_process() {
     let current = std::path::Path::new(r"C:\app\nooksill-dock.exe");
     let staged = std::path::Path::new(r"C:\app\NookSill.update.exe");
-    let silent = stage::script_body(current, staged, false);
+    let silent = stage::script_body_hook(current, staged, None, false);
     assert!(silent.contains("move /Y"));
     assert!(!silent.contains("start \"\""), "静默替换不能重启应用");
-    let restart = stage::script_body(current, staged, true);
+    let restart = stage::script_body_hook(current, staged, None, true);
     assert!(restart.contains("start \"\""), "手动更新要重启应用");
+    let hook = std::path::Path::new(r"C:\app\NookSill.update.hook.dll");
+    let hook_dest = std::path::Path::new(r"C:\app\nooksill-menu-hook-2.0.2.dll");
+    let with_hook = stage::script_body_hook(current, staged, Some((hook, hook_dest)), true);
+    assert!(with_hook.contains("NookSill.update.hook.dll"));
+    assert!(with_hook.contains("nooksill-menu-hook-2.0.2.dll"));
 }
 
 #[test]
@@ -348,18 +354,39 @@ fn release_tag_redirect_is_parsed_only_in_the_expected_shape() {
 }
 
 #[test]
-fn stable_release_is_built_from_a_tag_without_the_api() {
+fn portable_zip_wins_over_a_bare_exe() {
+    let doc = json::parse(
+        r#"{"tag_name":"v2.0.1","draft":false,"prerelease":false,
+            "assets":[
+              {"name":"NookSill-2.0.1-win64.exe","browser_download_url":"u"},
+              {"name":"NookSill-2.0.1-win64.exe.sha256","browser_download_url":"u2"},
+              {"name":"NookSill-2.0.1-win64.zip","browser_download_url":"z"},
+              {"name":"NookSill-2.0.1-win64.zip.sha256","browser_download_url":"z2"}]}"#,
+    )
+    .expect("parses");
+    let parsed = release::parse_release(&doc).expect("parses");
+    assert!(parsed.archive);
+    assert_eq!(parsed.exe.name, "NookSill-2.0.1-win64.zip");
+    assert_eq!(
+        parsed.sha256.as_ref().map(|a| a.name.as_str()),
+        Some("NookSill-2.0.1-win64.zip.sha256")
+    );
+}
+
+#[test]
+fn portable_zip_is_built_from_a_tag_without_the_api() {
     let rel = Release::from_tag("v2.0.1").expect("a versioned tag");
     assert_eq!(rel.tag, "v2.0.1");
     assert!(!rel.prerelease);
-    assert_eq!(rel.exe.name, "NookSill-2.0.1-win64.exe");
+    assert!(rel.archive);
+    assert_eq!(rel.exe.name, "NookSill-2.0.1-win64.zip");
     assert!(rel
         .exe
         .url
-        .ends_with("/releases/download/v2.0.1/NookSill-2.0.1-win64.exe"));
+        .ends_with("/releases/download/v2.0.1/NookSill-2.0.1-win64.zip"));
     assert_eq!(
         rel.sha256.as_ref().map(|a| a.name.as_str()),
-        Some("NookSill-2.0.1-win64.exe.sha256")
+        Some("NookSill-2.0.1-win64.zip.sha256")
     );
     assert_eq!(rel.exe.digest, None, "the sidecar supplies the digest");
     assert_eq!(rel.exe.size, 0, "size is unknown until download");

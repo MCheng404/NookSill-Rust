@@ -21,7 +21,9 @@ mod panel_setup;
 mod performance;
 mod position;
 mod preview;
+mod render;
 mod resmon_setup;
+mod search;
 mod update;
 mod view;
 mod widgets;
@@ -84,7 +86,7 @@ impl Page {
             Page::Position => nooksill_core::i18n::t("Position"),
             Page::Icons => nooksill_core::i18n::t("Icons"),
             Page::Interaction => nooksill_core::i18n::t("Interaction"),
-            Page::Extras => nooksill_core::i18n::t("Extras"),
+            Page::Extras => nooksill_core::i18n::t("Widgets"),
             Page::Effect => nooksill_core::i18n::t("Effects"),
             Page::Performance => nooksill_core::i18n::t("Performance"),
             Page::Items => nooksill_core::i18n::t("Items"),
@@ -114,7 +116,9 @@ impl Page {
             Page::Interaction => {
                 nooksill_core::i18n::t("Hover zoom, folder fan-out and animation.")
             }
-            Page::Extras => nooksill_core::i18n::t("Clock, reflection, widgets and browser."),
+            Page::Extras => nooksill_core::i18n::t(
+                "The strip on the right of the Dock. Each widget has its own switch.",
+            ),
             Page::Effect => nooksill_core::i18n::t("Ambient smoke around the bar."),
             Page::Performance => {
                 nooksill_core::i18n::t("GPU selection, live usage and costly feature switches.")
@@ -172,10 +176,28 @@ pub struct SettingsState {
     pub update: UpdateView,
     /// Address typed into the "add web app" field.
     pub url_input: String,
-    /// Text in the global hotkey field; initialised from `cfg` on first paint.
-    pub hotkey_input: String,
-    /// Whether the last hotkey text failed to parse.
+    /// Text in the Dock hotkey field; seeded from `cfg` on the first paint.
+    pub hotkey_toggle_input: String,
+    /// Text in the Launchpad hotkey field.
+    pub hotkey_launchpad_input: String,
+    /// Whether both hotkey fields were seeded from the config.
+    pub hotkey_loaded: bool,
+    /// Whether the Dock hotkey text failed to parse.
     pub hotkey_error: bool,
+    /// The host reported a registration conflict rather than a parse error.
+    pub hotkey_conflict: bool,
+    /// Whether the Launchpad hotkey text failed to parse.
+    pub hotkey_launchpad_error: bool,
+    /// Live-preview fold, `0` expanded and `1` showing only the bottom quarter.
+    pub preview_collapse: f32,
+    /// Target fold; scrolling down folds, editing any setting unfolds.
+    pub preview_folded: bool,
+    /// Last scroll offset, used to tell a downward scroll from a page switch.
+    pub preview_scroll_y: f32,
+    /// Page the current fold state belongs to.
+    pub preview_page: Page,
+    /// Last egui frame time, for the fold animation step.
+    pub preview_last_time: f64,
     /// Discovered Host Link apps, refreshed by the host after a scan.
     pub extensions: Vec<ExtensionRow>,
     /// Plugin packs discovered from plugin.json folders.
@@ -186,6 +208,9 @@ pub struct SettingsState {
     pub icon_library: Vec<LibIcon>,
     /// Top bar search text; when non-empty only matching nav labels are shown.
     pub nav_filter: String,
+    /// Keyboard cursor in the current navigation column; `None` after a
+    /// pointer click, so no stale ring is painted on an untouched row.
+    pub nav_cursor: Option<usize>,
     /// Sliding selection pill of the navigation column.
     ///
     /// The motion is 160 ms ease-out: long enough to read as movement, short
@@ -305,6 +330,7 @@ impl Default for SettingsState {
             adapter_note: String::new(),
             status: String::new(),
             nav_filter: String::new(),
+            nav_cursor: None,
             nav_pill: None,
             nav_wipe: None,
             glow: None,
@@ -317,8 +343,17 @@ impl Default for SettingsState {
             row_bands_prev: Vec::new(),
             update: UpdateView::default(),
             url_input: String::new(),
-            hotkey_input: String::new(),
+            hotkey_toggle_input: String::new(),
+            hotkey_launchpad_input: String::new(),
+            hotkey_loaded: false,
             hotkey_error: false,
+            hotkey_conflict: false,
+            hotkey_launchpad_error: false,
+            preview_collapse: 0.0,
+            preview_folded: false,
+            preview_scroll_y: 0.0,
+            preview_page: Page::default(),
+            preview_last_time: 0.0,
             extensions: Vec::new(),
             plugins: Vec::new(),
             icon_dir: String::new(),
@@ -405,22 +440,38 @@ pub struct Outcome {
     pub command: Option<Command>,
 }
 
+/// Puts the host's blurred backdrop under a card rect.
+///
+/// A hook rather than a texture id: the capture and the curved-glass mesh belong
+/// to the host, which sits above this crate in the dependency graph.
+pub type GlassHook<'a> = Option<&'a dyn Fn(&egui::Painter, egui::Rect, f32)>;
+
 /// Render the whole settings UI: navigation column plus card content.
 ///
 /// The status line is drawn by the window layer, not here.
-pub fn settings_ui(ui: &mut Ui, cfg: &mut Config, state: &mut SettingsState) -> Outcome {
+///
+/// `glass` puts the host's blurred backdrop under each card; `None` (offscreen
+/// shots, tests) keeps the plain card fill.
+/// Keeps settings copy read-only for both themes and every frame.
+///
+/// `set_theme` can restore the default style, so this runs unconditionally
+/// before any text is drawn, including the shell's brand and status line.
+/// `TextEdit` keeps its own selection, so search and editors still work.
+pub fn disable_label_selection(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        s.interaction.selectable_labels = false;
+        s.interaction.multi_widget_text_select = false;
+    });
+}
+
+pub fn settings_ui(
+    ui: &mut Ui,
+    cfg: &mut Config,
+    state: &mut SettingsState,
+    glass: GlassHook<'_>,
+) -> Outcome {
     let mut out = Outcome::default();
-    // Settings copy is read-only: dragging a label to select it only fights
-    // the scroll area and leaves stray highlights. Text fields keep their
-    // own selection, so the search box and editors still work.
-    if ui.style().interaction.selectable_labels {
-        // Both themes get the same treatment; a theme switch must not bring
-        // the selection handles back.
-        ui.ctx().all_styles_mut(|s| {
-            s.interaction.selectable_labels = false;
-            s.interaction.multi_widget_text_select = false;
-        });
-    }
+    disable_label_selection(ui.ctx());
     normalize_nav(state);
     update::maybe_prompt(state, cfg);
     update::maybe_ready_prompt(state, cfg);
@@ -429,6 +480,7 @@ pub fn settings_ui(ui: &mut Ui, cfg: &mut Config, state: &mut SettingsState) -> 
             cfg,
             state,
             out: &mut out,
+            glass,
         };
 
         // Split the rect by hand instead of using `SidePanel`, which lays out
@@ -510,30 +562,20 @@ pub fn settings_ui(ui: &mut Ui, cfg: &mut Config, state: &mut SettingsState) -> 
         let page = ctx.state.page;
         widgets::page_header(&mut content_ui, page);
         content_ui.add_space(8.0);
-        // Above the scrolling cards, so the sketch stays visible while the
-        // settings below it are scrolled.
-        if ctx.state.sub.is_some_and(NavGroup::shows_preview) {
-            preview::preview(ctx.cfg, &mut content_ui);
+        preview::reset_on_page(ctx.state, page);
+        let want_preview = NavGroup::shows_preview(page);
+        if want_preview {
+            preview::preview(ctx.cfg, &mut content_ui, ctx.state, page);
         }
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(&mut content_ui, |ui| match page {
-                Page::General => general::page(&mut ctx, ui),
-                Page::Appearance => appearance::page(&mut ctx, ui),
-                Page::Position => position::page(&mut ctx, ui),
-                Page::Icons => icons::page(&mut ctx, ui),
-                Page::Interaction => interaction::page(&mut ctx, ui),
-                Page::Extras => extras::page(&mut ctx, ui),
-                Page::Effect => effect::page(&mut ctx, ui),
-                Page::Performance => performance::page(&mut ctx, ui),
-                Page::Items => items::page(&mut ctx, ui),
-                Page::Library => library::page(&mut ctx, ui),
-                Page::Add => add::page(&mut ctx, ui),
-                Page::UpdatePolicy => update::policy_page(&mut ctx, ui),
-                Page::UpdateNetwork => update::network_page(&mut ctx, ui),
-                Page::About => about::page(&mut ctx, ui),
-                Page::Extensions => extensions::page(&mut ctx, ui),
+            .show(&mut content_ui, |ui| {
+                render::render_page(&mut ctx, ui, page)
             });
+        if want_preview {
+            let y = scroll.state.clamped_offset().y.max(0.0);
+            preview::sync_fold(ctx.state, y, ctx.out.changed);
+        }
 
         // Bubbles last: every row's hover and click state is settled by now, so
         // the bubble never lags a frame behind. The modal goes above both.

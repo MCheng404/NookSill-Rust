@@ -1,9 +1,9 @@
-//! Performance page: GPU, live usage, costly features, compatibility, presets.
+//! Performance page: GPU, live usage, costly features, presets.
 
 use egui::{RichText, Ui};
 use nooksill_core::config::{Config, Key};
 
-use super::options::{CLOCK_SHOW_OPTS, DATE_FMT_OPTS, MSAA_OPTS};
+use super::options::MSAA_OPTS;
 use super::widgets::{button, card, combo, row, slider, toggle, toggle_derived, Ctx};
 use super::Command;
 
@@ -44,8 +44,9 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 ctx,
                 ui,
                 Key::FRAME_CAP,
+                // No unit: "0 FPS" would contradict the "0 = unlimited" label.
                 nooksill_core::i18n::t("Frame cap (0 = unlimited)"),
-                " FPS",
+                "",
             );
             toggle(
                 ctx,
@@ -83,6 +84,70 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
         },
     );
 
+    // The host backdrop never captures, so these rows would be dead sliders in
+    // that mode. They appear only for the implementations that read them.
+    if ctx.cfg.get_i32(Key::FROST_MODE) != 2 {
+        card(
+            ctx,
+            ui,
+            nooksill_core::i18n::t("Capture cadence"),
+            nooksill_core::i18n::t(
+                "Only the capture implementations read these. Shorter intervals follow the desktop faster and cost more CPU.",
+            ),
+            |ctx, ui| {
+                slider(
+                    ctx,
+                    ui,
+                    Key::FROST_CAPTURE_PCT,
+                    nooksill_core::i18n::t("Capture resolution"),
+                    " %",
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::FROST_ACTIVE_MS,
+                    nooksill_core::i18n::t("Active interval"),
+                    " ms",
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::FROST_IDLE_MS,
+                    nooksill_core::i18n::t("Idle interval"),
+                    " ms",
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::FROST_IDLE_MAX_MS,
+                    nooksill_core::i18n::t("Idle ceiling"),
+                    " ms",
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::FROST_PROBE_MS,
+                    nooksill_core::i18n::t("Probe interval"),
+                    " ms",
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::FROST_MIN_GAP_MS,
+                    nooksill_core::i18n::t("Minimum capture gap"),
+                    " ms",
+                );
+                slider(
+                    ctx,
+                    ui,
+                    Key::FROST_FORCE_MS,
+                    nooksill_core::i18n::t("Forced capture interval"),
+                    " ms",
+                );
+            },
+        );
+    }
+
     card(
         ctx,
         ui,
@@ -102,86 +167,6 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                     cfg.apply_i32(Key::Dots, i32::from(on));
                     cfg.apply_i32(Key::ShowRunning, i32::from(on));
                 },
-            );
-
-            toggle(
-                ctx,
-                ui,
-                Key::Clock,
-                nooksill_core::i18n::t("Time & date"),
-                nooksill_core::i18n::t("Low: refreshes every 30 s"),
-            );
-            combo(
-                ctx,
-                ui,
-                Key::CLOCK_SHOW,
-                nooksill_core::i18n::t("Clock content"),
-                CLOCK_SHOW_OPTS,
-            );
-            combo(
-                ctx,
-                ui,
-                Key::DATE_FMT,
-                nooksill_core::i18n::t("Date format"),
-                DATE_FMT_OPTS,
-            );
-            toggle(
-                ctx,
-                ui,
-                Key::CLOCK_WEEK,
-                nooksill_core::i18n::t("Show weekday"),
-                "",
-            );
-            toggle(
-                ctx,
-                ui,
-                Key::CLOCK_SEC,
-                nooksill_core::i18n::t("Show seconds"),
-                nooksill_core::i18n::t("Refreshes every second with a small cost"),
-            );
-            toggle(
-                ctx,
-                ui,
-                Key::Reflect,
-                nooksill_core::i18n::t("Icon reflection"),
-                nooksill_core::i18n::t("Low: one extra translucent layer"),
-            );
-        },
-    );
-
-    card(
-        ctx,
-        ui,
-        nooksill_core::i18n::t("System & compatibility"),
-        "",
-        |ctx, ui| {
-            toggle(
-                ctx,
-                ui,
-                Key::CLICK_TOGGLE,
-                nooksill_core::i18n::t("Click a running app = minimise / restore"),
-                nooksill_core::i18n::t("Clicking the front window again sends it back to the Dock"),
-            );
-            toggle(
-                ctx,
-                ui,
-                Key::MN_AUTO,
-                nooksill_core::i18n::t("Show the autostart switch in the context menu"),
-                "",
-            );
-            toggle(
-                ctx,
-                ui,
-                Key::MN_NOTES,
-                nooksill_core::i18n::t("Show the Notes switch in the context menu"),
-                "",
-            );
-            toggle(
-                ctx,
-                ui,
-                Key::MN_ADD,
-                nooksill_core::i18n::t("Show new-item entries on empty-space right click"),
-                "",
             );
         },
     );

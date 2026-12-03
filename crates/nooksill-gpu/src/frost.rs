@@ -5,8 +5,9 @@
 //! result is registered with egui directly, so there is no GPU->CPU readback.
 //! `blur_rgba` and `compose` here are the CPU fallback and the test reference.
 //!
-//! Capture resolution is `CAPTURE_PCT` of the client area. A visible panel is
-//! excluded from screen capture, otherwise GDI would capture the panel itself.
+//! Capture resolution and cadence come from [`Cadence`], published from config.
+//! A visible panel is excluded from screen capture, otherwise GDI would capture
+//! the panel itself.
 //!
 //! `Live` polls fast while the desktop moves and backs off on a static
 //! desktop; a cheap pixel probe detects change during the backoff, so the
@@ -33,37 +34,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::frame::FrameRenderer;
 use crate::worker::Waker;
-
-/// Capture resolution as a percentage of the client area; 25% is visually
-/// indistinguishable after the blur but costs 16 times fewer pixels.
-pub const CAPTURE_PCT: u8 = 25;
-
-/// Capture interval while the desktop is changing (20 Hz).
-///
-/// The probe catches the first change; this interval governs the continuous
-/// follow-up. Capture itself is the expensive part, so going faster pays off
-/// little.
-const LIVE_ACTIVE: Duration = Duration::from_millis(50);
-
-/// Initial interval after a capture saw no change (10 Hz); doubles on every
-/// further idle round.
-const LIVE_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Idle backoff ceiling. [`PROBE_INTERVAL`] keeps it from being a perceived
-/// delay: the next probe tick wakes a full capture as soon as the desktop
-/// changes.
-const LIVE_IDLE_MAX: Duration = Duration::from_millis(800);
-
-/// Pixel probe period; reading 20 points costs well under 0.1 ms.
-const PROBE_INTERVAL: Duration = Duration::from_millis(25);
-
-/// Minimum gap between full captures, so a busy desktop cannot turn every
-/// probe tick into a capture.
-const MIN_CAPTURE_GAP: Duration = Duration::from_millis(40);
-
-/// Fallback for probes that cannot see changes (some remote sessions): force
-/// one full capture at this interval.
-const PROBE_FORCE_GAP: Duration = Duration::from_millis(300);
 
 /// Soft-light strength in percent, published from the settings prefs.
 static GLOW_STRENGTH: AtomicU8 = AtomicU8::new(50);
@@ -112,6 +82,13 @@ impl Spec {
     /// GPU pipeline is unavailable, and takes that path outright when GPU
     /// acceleration is off (ADR-119).
     pub fn apply(self, renderer: &mut FrameRenderer, hwnd: HWND, ppp: f32) {
+        // DWM supplies the blur in the host backdrop mode. Guarding here rather
+        // than at each caller covers the direct `apply` calls too, so no path
+        // starts a capture the mode does not need.
+        if !mode().captures() {
+            renderer.use_system_backdrop(self);
+            return;
+        }
         let mut cap = match DesktopCapture::new(true) {
             Ok(c) => c,
             Err(_) => {
@@ -120,7 +97,7 @@ impl Spec {
             }
         };
         let captured = cap
-            .capture_behind_pct(hwnd.0 as isize, CAPTURE_PCT)
+            .capture_behind_pct(hwnd.0 as isize, cadence().capture_pct)
             .ok()
             .flatten();
         let Some((bits, w, h)) = captured else {
@@ -145,25 +122,31 @@ impl Spec {
     /// Separate from `apply` because that one drives a `FrameRenderer`: no
     /// corner or glow is published here, since the dock paints its backdrop per
     /// piece and never draws the whole-window sheet those two feed.
-    pub fn apply_soft(self, frame: &mut crate::softframe::SoftFrame, hwnd: HWND, ppp: f32) {
-        let mut cap = match DesktopCapture::new(true) {
-            Ok(c) => c,
-            Err(_) => {
-                frame.clear_frost();
-                return;
-            }
+    ///
+    /// Returns whether a backdrop is in place afterwards. A failed capture
+    /// leaves whatever backdrop was already loaded alone: dropping it made the
+    /// bar fall back to its unfrosted fill for a frame, which reads as a flash.
+    pub fn apply_soft(self, frame: &mut crate::softframe::SoftFrame, hwnd: HWND, ppp: f32) -> bool {
+        if !mode().captures() {
+            frame.use_system_backdrop(self);
+            return true;
+        }
+        let Ok(mut cap) = DesktopCapture::new(true) else {
+            return false;
         };
         let captured = cap
-            .capture_behind_pct(hwnd.0 as isize, CAPTURE_PCT)
+            .capture_behind_pct(hwnd.0 as isize, cadence().capture_pct)
             .ok()
             .flatten();
         let Some((bits, w, h)) = captured else {
-            frame.clear_frost();
-            return;
+            return false;
         };
         match compose(bits, w, h, self, ppp) {
-            Some(image) => frame.set_frost(image),
-            None => frame.clear_frost(),
+            Some(image) => {
+                frame.set_frost(image);
+                true
+            }
+            None => false,
         }
     }
 }
@@ -187,18 +170,34 @@ pub fn allow_capture(hwnd: HWND) {
     }
 }
 
+mod cadence;
 mod capture;
 pub mod glow;
 mod live;
+mod mode;
 mod paint;
+pub mod rim;
 pub mod round;
 
+pub use self::cadence::{cadence, set_cadence, Cadence};
 pub use self::capture::{color_field, field_delta, ColorField, GRID_H, GRID_W};
 pub use self::live::{FrostFrame, Live};
+pub use self::mode::{mode, set_mode, Mode};
+
+#[cfg(test)]
+static MODE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serialise tests that publish a mode. It is process-global, so two such tests
+/// running at once would read each other's setting.
+#[cfg(test)]
+pub(crate) fn mode_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    MODE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 pub(crate) use self::paint::compose;
 #[cfg(test)]
 pub(crate) use self::paint::{apply_dither, apply_round_alpha};
 pub use self::paint::{blur_rgba, panel_bg, rounded_coverage};
+pub use self::rim::{rim, set_rim, PanelEdge, Rim};
 
 #[cfg(test)]
 mod tests {

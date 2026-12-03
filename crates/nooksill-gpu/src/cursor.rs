@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, LoadCursorW, SetCursor, HCURSOR, IDC_APPSTARTING, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    IDC_SIZEALL, IDC_SIZENS, IDC_WAIT,
+    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IDC_WAIT,
 };
 
 /// Cache of system cursor handles.
@@ -76,6 +76,11 @@ pub fn i_beam() -> HCURSOR {
 /// Vertical resize arrow, for dragging the dock edge.
 pub fn size_ns() -> HCURSOR {
     load(IDC_SIZENS)
+}
+
+/// Horizontal resize arrow, for the bar-to-widget gap handle.
+pub fn size_we() -> HCURSOR {
+    load(IDC_SIZEWE)
 }
 
 /// Apply a cursor shape. A null handle is ignored so the cursor never goes blank.

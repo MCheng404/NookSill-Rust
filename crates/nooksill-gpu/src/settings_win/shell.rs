@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The backdrop hook handed to `settings_ui`; named to keep the type readable.
+type GlassFn = dyn Fn(&egui::Painter, egui::Rect, f32);
+
 /// Draws the window shell: background, title bar and close button, leaving
 /// the middle to `settings_ui`.
 ///
@@ -13,7 +16,7 @@ use super::*;
 /// Public because the offscreen screenshot (`examples/settings_shot.rs`) must
 /// draw the same shell; a look-alike would not represent the real window.
 pub fn shell(ui: &mut egui::Ui, state: &mut SettingsState, cfg: &mut Config, out: &mut Outcome) {
-    shell_with_frost(ui, state, cfg, out, false);
+    shell_with_frost(ui, state, cfg, out, None);
 }
 
 /// [`shell`] with the frosted-glass variant.
@@ -26,8 +29,12 @@ pub fn shell_with_frost(
     state: &mut SettingsState,
     cfg: &mut Config,
     out: &mut Outcome,
-    frost: bool,
+    backdrop: Option<crate::frost::Backdrop>,
 ) {
+    let frost = backdrop.is_some();
+    // A theme switch restores egui's default style; clear label selection
+    // before the brand line, not only inside `settings_ui` below.
+    nooksill_settings::disable_label_selection(ui.ctx());
     // The accent color must reach `Visuals` before any child `Ui` is built:
     // children inherit the style they were created with.
     crate::accent::apply_visuals(ui, cfg);
@@ -38,10 +45,9 @@ pub fn shell_with_frost(
     // Frost mode drops to 140/255 so the blurred desktop shows through.
     let bg = if frost {
         crate::frost::panel_bg(dark, true)
-    } else if dark {
-        Color32::from_rgba_unmultiplied(24, 25, 30, 250)
     } else {
-        Color32::from_rgba_unmultiplied(246, 247, 250, 250)
+        let surface = nooksill_core::theme::tokens(dark).surface;
+        Color32::from_rgba_unmultiplied(surface[0], surface[1], surface[2], 250)
     };
     ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
     // The frosted backdrop already carries a soft-light mesh, but the shell
@@ -70,7 +76,7 @@ pub fn shell_with_frost(
         );
     }
 
-    let inner = rect.shrink(18.0);
+    let inner = rect.shrink(nooksill_settings::SHELL_PAD);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
@@ -83,7 +89,7 @@ pub fn shell_with_frost(
     // geometrically centered and the brand has to be centered inside the nav
     // width, which flex and margins cannot do (they shift with the text
     // width).
-    let bar_h = 56.0;
+    let bar_h = nooksill_settings::BAR_H;
     let bar = egui::Rect::from_min_size(
         child.max_rect().min,
         egui::vec2(child.max_rect().width(), bar_h),
@@ -124,7 +130,10 @@ pub fn shell_with_frost(
     // height, visibly too high.
     let search_rect = egui::Rect::from_center_size(
         bar.center(),
-        egui::vec2(260.0, nooksill_settings::text_field::FIELD_H),
+        egui::vec2(
+            nooksill_settings::SEARCH_W,
+            nooksill_settings::text_field::FIELD_H,
+        ),
     );
     nooksill_settings::text_field::text_field(
         &mut child,
@@ -136,6 +145,7 @@ pub fn shell_with_frost(
             icon: nooksill_settings::text_field::FieldIcon::Search,
             trailing: Some("Ctrl K"),
             clearable: true,
+            label: None,
         },
     );
 
@@ -151,7 +161,10 @@ pub fn shell_with_frost(
             .max_rect(right)
             .layout(Layout::right_to_left(Align::Center)),
     );
-    let (btn, resp) = side.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let (btn, resp) = side.allocate_exact_size(
+        egui::vec2(nooksill_settings::CLOSE_BTN, nooksill_settings::CLOSE_BTN),
+        egui::Sense::click(),
+    );
     let (icon_color, hover_bg) = {
         let v = side.visuals();
         (
@@ -191,7 +204,23 @@ pub fn shell_with_frost(
     // below the top bar by hand.
     child.add_space(bar_h);
 
-    let mut page_out = settings_ui(&mut child, cfg, state);
+    // The card tint stays in `nooksill-settings`; only the backdrop slice comes
+    // from here, because the capture and the curved-glass mesh live in this
+    // crate and settings sits below it in the dependency graph.
+    //
+    // The shell wash is repeated over the slice on purpose: a card sampling the
+    // raw backdrop has more contrast than the window around it, and at the
+    // bright end of a wallpaper that washed out the weak row labels (measured
+    // 103/255 behind 140/255 text). This delivers the window's own surface.
+    let glass: Option<Box<GlassFn>> = backdrop.map(|bd| {
+        let wash = crate::frost::panel_bg(dark, true);
+        let f: Box<GlassFn> = Box::new(move |p, r, radius| {
+            p.add(crate::frost::round::image(r, radius, bd.tex, bd.win));
+            p.rect_filled(r, egui::CornerRadius::same(radius.round() as u8), wash);
+        });
+        f
+    });
+    let mut page_out = settings_ui(&mut child, cfg, state, glass.as_deref());
     out.changed |= page_out.changed;
     if out.command.is_none() {
         out.command = page_out.command.take();

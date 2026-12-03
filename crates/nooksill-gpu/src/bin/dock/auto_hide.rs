@@ -78,7 +78,7 @@ impl App {
         }
         let now_ms = self.now_ms();
         let near = cursor_near(&self.dock, self.hwnd);
-        let busy = self.dock_busy();
+        let busy = self.dock_busy() || self.preview_item.is_some();
         // Only smart hide needs enumeration, and `EnumWindows` over every
         // top-level window is too costly to run on the UI thread each 100 ms.
         // The verdict comes from the scanner thread; an injected value wins so

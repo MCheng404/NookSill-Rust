@@ -3,6 +3,7 @@
 use super::misc::raw_input;
 use super::sys::physical_xy;
 use super::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 /// Menu window state, heap-allocated and published via `GWLP_USERDATA`.
 pub(super) struct MenuWindow {
@@ -16,10 +17,148 @@ pub(super) struct MenuWindow {
     pub(super) ppp: f32,
     /// A new live background frame arrived; repaint once next round.
     pub(super) wake: bool,
+    /// Background opacity, 0..1 (`MenuOp`).
+    pub(super) opacity: f32,
 }
 
 pub(super) fn menu_ptr(hwnd: HWND) -> *mut MenuWindow {
     unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut MenuWindow }
+}
+
+/// One keyboard action the menu understands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MenuKey {
+    /// Esc: close without running anything.
+    Cancel,
+    /// Up arrow: previous entry, wrapping past the first.
+    Up,
+    /// Down arrow: next entry, wrapping past the last.
+    Down,
+    /// Home: first entry.
+    Home,
+    /// End: last entry.
+    End,
+    /// Enter: run the hovered entry.
+    Accept,
+}
+
+impl MenuKey {
+    /// Map a `VK_*` code; `None` for keys the menu ignores.
+    fn from_vk(vk: u32) -> Option<Self> {
+        Some(match vk {
+            0x1B => Self::Cancel,
+            0x26 => Self::Up,
+            0x28 => Self::Down,
+            0x24 => Self::Home,
+            0x23 => Self::End,
+            0x0D => Self::Accept,
+            _ => return None,
+        })
+    }
+}
+
+/// Keys the menu polls for, in priority order: Esc first, Enter last.
+const MENU_KEYS: [(u32, MenuKey); 6] = [
+    (0x1B, MenuKey::Cancel),
+    (0x26, MenuKey::Up),
+    (0x28, MenuKey::Down),
+    (0x24, MenuKey::Home),
+    (0x23, MenuKey::End),
+    (0x0D, MenuKey::Accept),
+];
+
+/// Message wait while a menu is open, in milliseconds.
+///
+/// Also the worst-case keyboard latency: the keys are polled, not delivered, so
+/// the wait has to end before a press is looked at. A menu is modal and short
+/// lived, and a live frost frame wakes this wait anyway, so 50 ms costs no
+/// idle power.
+const KEY_POLL_MS: u32 = 50;
+
+impl MenuWindow {
+    /// Apply one keyboard action to the menu state.
+    ///
+    /// Enter with nothing hovered only closes, which matches releasing the
+    /// mouse over padding. Navigation on an empty menu is a no-op.
+    pub(super) fn key(&mut self, key: MenuKey) {
+        let n = self.menu.entries.len();
+        match key {
+            MenuKey::Cancel => self.done = true,
+            MenuKey::Accept => {
+                self.cmd = self.menu.hover.and_then(|i| self.menu.cmd_at(i));
+                self.done = true;
+            }
+            _ if n == 0 => {}
+            // `set_hover` reports the change; the repaint test reads `hover`.
+            MenuKey::Home => {
+                let _ = self.menu.set_hover(Some(0));
+            }
+            MenuKey::End => {
+                let _ = self.menu.set_hover(Some(n - 1));
+            }
+            // From no hover at all the arrow that has no neighbour picks the
+            // far end: Up starts at the last entry, Down at the first.
+            MenuKey::Up => {
+                let next = self.menu.hover.map_or(n - 1, |i| (i + n - 1) % n);
+                let _ = self.menu.set_hover(Some(next));
+            }
+            MenuKey::Down => {
+                let next = self.menu.hover.map_or(0, |i| (i + 1) % n);
+                let _ = self.menu.set_hover(Some(next));
+            }
+        }
+    }
+}
+
+/// Global key watcher for the modal menu loop.
+///
+/// The menu is `WS_EX_NOACTIVATE` and never takes keyboard focus: `WM_KEYDOWN`
+/// goes to whatever window the user was typing in and the menu never sees it.
+/// The modal loop polls the global key state instead, the same way
+/// `popup::Watcher` polls the mouse buttons. At most one press is reported per
+/// poll and the priority of [`MENU_KEYS`] decides which, so a stray Enter can
+/// never beat an Esc.
+#[derive(Debug, Default)]
+pub(super) struct MenuKeys {
+    /// Held state per [`MENU_KEYS`] entry, for the released-to-held edge.
+    held: [bool; MENU_KEYS.len()],
+}
+
+impl MenuKeys {
+    /// Record the held state and swallow the pending press bits.
+    ///
+    /// Must run when the menu opens: the Enter, or the space of a keyboard
+    /// shortcut, that opened it still sits in `GetAsyncKeyState`'s low bit and
+    /// the first poll would read it as a fresh press and close the menu with a
+    /// command the user never chose.
+    pub(super) fn reset(&mut self) {
+        for (i, (vk, _)) in MENU_KEYS.iter().enumerate() {
+            // SAFETY: `GetAsyncKeyState` only reads global state.
+            self.held[i] = unsafe { GetAsyncKeyState(*vk as i32) } < 0;
+        }
+    }
+
+    /// One key pressed since the last call, if any.
+    ///
+    /// Both signals are needed, as in `popup::Watcher::poll`: the low bit means
+    /// "pressed since the last call" but another caller of the API can consume
+    /// it, while the held edge alone would miss a key that went down and up
+    /// again inside one `MsgWaitForMultipleObjectsEx` wait. The low bit is
+    /// what makes such a quick tap still count.
+    pub(super) fn poll(&mut self) -> Option<MenuKey> {
+        let mut hit = None;
+        for (i, (vk, key)) in MENU_KEYS.iter().enumerate() {
+            // SAFETY: `GetAsyncKeyState` only reads global state.
+            let state = unsafe { GetAsyncKeyState(*vk as i32) };
+            let held = state < 0;
+            let pressed = (state & 1) != 0 || (held && !self.held[i]);
+            self.held[i] = held;
+            if pressed && hit.is_none() {
+                hit = Some(*key);
+            }
+        }
+        hit
+    }
 }
 
 /// Client physical coordinates to logical points (`Menu::hit` takes logical).
@@ -34,6 +173,10 @@ pub(super) unsafe extern "system" fn menu_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Non-layered frost modes hit-test the whole rect; give clear pixels back.
+    if let Some(hit) = nooksill_gpu::present::hit::nchittest(hwnd, msg, lparam) {
+        return hit;
+    }
     unsafe {
         if trace::menu() {
             eprintln!("[menu-proc] msg=0x{msg:04X} wparam=0x{:X}", wparam.0);
@@ -101,12 +244,15 @@ pub(super) unsafe extern "system" fn menu_proc(
                 }
                 LRESULT(0)
             }
+            // Fallback only: this window is `WS_EX_NOACTIVATE`, so the keys a
+            // user presses go to their own window and the modal loop polls
+            // them globally (see `MenuKeys`). Should the menu ever hold focus,
+            // the usual messages work as well.
             WM_KEYDOWN => {
-                // Esc cancels. Other keys are ignored: no keyboard navigation.
-                if wparam.0 as u32 == 0x1B {
-                    let ptr = menu_ptr(hwnd);
-                    if !ptr.is_null() {
-                        (*ptr).done = true;
+                let ptr = menu_ptr(hwnd);
+                if !ptr.is_null() {
+                    if let Some(key) = MenuKey::from_vk(wparam.0 as u32) {
+                        (*ptr).key(key);
                     }
                 }
                 LRESULT(0)
@@ -158,11 +304,31 @@ pub(super) type MenuSlot = Option<(HWND, nooksill_gpu::frame::FrameRenderer)>;
 /// `GroupFrost`) and the `WidgetBlur` override are no longer read; the config
 /// migration merges a custom `WidgetBlur` into `Blur`.
 pub(super) fn frost_spec(cfg: &Config, corner_pt: f32) -> Option<FrostSpec> {
+    frost_spec_scaled(cfg, corner_pt, 1.0)
+}
+
+/// Same as [`frost_spec`], with a 0..1 blur factor for one surface.
+///
+/// `MenuBlur` scales the radius before the capture; `1.0` is the global
+/// `Blur`. Radius never drops below 1: zero would disable the blur entirely.
+pub(super) fn frost_spec_scaled(cfg: &Config, corner_pt: f32, factor: f32) -> Option<FrostSpec> {
     if cfg.get_i32(Key::BgMode) != 2 {
         return None;
     }
-    let radius = cfg.get_i32(Key::Blur).clamp(1, 14) as u32;
+    let base = cfg.get_i32(Key::Blur).max(0) as f32;
+    let scaled = (base * factor.clamp(0.0, 1.0)).round().max(1.0) as u32;
+    let radius = glass_backdrop::blur::clamp_radius(scaled);
     Some(FrostSpec { radius, corner_pt })
+}
+
+/// Menu background opacity (`MenuOp`, 20..100 -> 0.2..1.0).
+pub(super) fn menu_opacity(cfg: &Config) -> f32 {
+    cfg.get_i32(Key::MENU_OP).clamp(20, 100) as f32 / 100.0
+}
+
+/// Menu blur factor (`MenuBlur`, 0..100 -> 0..1).
+pub(super) fn menu_blur(cfg: &Config) -> f32 {
+    cfg.get_i32(Key::MENU_BLUR).clamp(0, 100) as f32 / 100.0
 }
 
 #[expect(
@@ -179,6 +345,7 @@ pub(super) fn show_menu(
     ppp: f32,
     start: Instant,
     frost: Option<FrostSpec>,
+    opacity: f32,
 ) -> Result<Option<MenuCmd>, Box<dyn std::error::Error>> {
     let (lw, lh) = menu.logical_size();
     // Round up: one missing pixel clips the rounded corner of the last row.
@@ -262,6 +429,7 @@ pub(super) fn show_menu(
         cmd: None,
         ppp,
         wake: false,
+        opacity,
     });
     unsafe {
         SetWindowLongPtrW(*hwnd, GWLP_USERDATA, (&raw mut *state) as isize);
@@ -273,6 +441,10 @@ pub(super) fn show_menu(
     // previous content is stale.
     let mut painted: Option<Option<usize>> = None;
     let mut msg = MSG::default();
+    // Keyboard comes from here, not from the queue: the window never holds
+    // focus. `reset` drops the press that opened the menu.
+    let mut keys = MenuKeys::default();
+    keys.reset();
     // A render error must still reach the cleanup below: `GWLP_USERDATA`
     // points at `state`, and leaving the window visible with a dangling
     // pointer turns the next mouse message into a use-after-free.
@@ -285,6 +457,14 @@ pub(super) fn show_menu(
                     DispatchMessageW(&msg);
                 }
             }
+            // Polled every iteration. The low bit survives the wait below, so a
+            // tap that goes down and up inside one `KEY_POLL_MS` timeout still
+            // lands; the hover it changes is what the repaint test reads next.
+            // The window never holds focus, so this cannot double up with the
+            // `WM_KEYDOWN` fallback above.
+            if let Some(key) = keys.poll() {
+                state.key(key);
+            }
             if state.done {
                 break;
             }
@@ -295,16 +475,17 @@ pub(super) fn show_menu(
                 state.wake = false;
                 let menu = &state.menu;
                 let dark = state.dark;
+                let opacity = state.opacity;
                 renderer.render(
                     gpu,
                     raw_input(renderer.size(), ppp, start),
                     *hwnd,
                     (px, py),
-                    |ui| menu.paint(ui, dark, frost_on),
+                    |ui| menu.paint(ui, dark, frost_on, opacity),
                 )?;
             }
             unsafe {
-                MsgWaitForMultipleObjectsEx(None, 200, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                MsgWaitForMultipleObjectsEx(None, KEY_POLL_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
         Ok(())
@@ -325,4 +506,83 @@ pub(super) fn show_menu(
     renderer.release_dib();
     rendered?;
     Ok(state.cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nooksill_gpu::menu::MenuEntry;
+
+    /// Menu of `n` entries, nothing hovered, still open.
+    fn window(n: usize) -> MenuWindow {
+        MenuWindow {
+            menu: Menu {
+                entries: (0..n)
+                    .map(|_| MenuEntry::plain("x", MenuCmd::Settings))
+                    .collect(),
+                hover: None,
+            },
+            dark: false,
+            done: false,
+            cmd: None,
+            ppp: 1.0,
+            wake: false,
+            opacity: 1.0,
+        }
+    }
+
+    #[test]
+    fn arrows_wrap_and_home_end_jump() {
+        let mut w = window(3);
+        // Nothing hovered: Down starts at the first entry, Up at the last.
+        w.key(MenuKey::Down);
+        assert_eq!(w.menu.hover, Some(0));
+        w.key(MenuKey::Up);
+        assert_eq!(w.menu.hover, Some(2));
+        w.key(MenuKey::Down);
+        assert_eq!(w.menu.hover, Some(0));
+        w.key(MenuKey::End);
+        assert_eq!(w.menu.hover, Some(2));
+        w.key(MenuKey::Home);
+        assert_eq!(w.menu.hover, Some(0));
+        assert!(!w.done);
+    }
+
+    #[test]
+    fn enter_accepts_only_the_hovered_entry() {
+        let mut w = window(2);
+        w.key(MenuKey::Accept);
+        assert!(w.done);
+        assert_eq!(w.cmd, None);
+
+        let mut w = window(2);
+        w.key(MenuKey::End);
+        w.key(MenuKey::Accept);
+        assert!(w.done);
+        assert_eq!(w.cmd, Some(MenuCmd::Settings));
+    }
+
+    #[test]
+    fn navigation_on_an_empty_menu_does_nothing() {
+        let mut w = window(0);
+        w.key(MenuKey::Up);
+        w.key(MenuKey::Down);
+        w.key(MenuKey::Home);
+        w.key(MenuKey::End);
+        assert_eq!(w.menu.hover, None);
+        assert!(!w.done);
+        w.key(MenuKey::Cancel);
+        assert!(w.done);
+    }
+
+    #[test]
+    fn vk_codes_map_to_actions() {
+        assert_eq!(MenuKey::from_vk(0x1B), Some(MenuKey::Cancel));
+        assert_eq!(MenuKey::from_vk(0x26), Some(MenuKey::Up));
+        assert_eq!(MenuKey::from_vk(0x28), Some(MenuKey::Down));
+        assert_eq!(MenuKey::from_vk(0x24), Some(MenuKey::Home));
+        assert_eq!(MenuKey::from_vk(0x23), Some(MenuKey::End));
+        assert_eq!(MenuKey::from_vk(0x0D), Some(MenuKey::Accept));
+        assert_eq!(MenuKey::from_vk(0x41), None);
+    }
 }

@@ -64,11 +64,15 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
         |ctx, ui| {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 92.0).max(160.0);
+                let field_id = Id::unique("add-url-field");
+                // Read focus before the field draws: a single-line `TextEdit`
+                // surrenders focus on the Enter that submits.
+                let focused = ui.memory(|m| m.has_focus(field_id));
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), Sense::hover());
                 text_field(
                     ui,
                     rect,
-                    Id::unique("add-url-field"),
+                    field_id,
                     &mut ctx.state.url_input,
                     &FieldOpts {
                         hint: "https://example.com",
@@ -77,21 +81,20 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                     },
                 );
                 let ready = !ctx.state.url_input.trim().is_empty();
-                if ready {
-                    button(ctx, ui, nooksill_core::i18n::t("Add"), Command::AddUrl);
+                // The button keeps its slot while empty: adding and removing it
+                // would shift the row on every keystroke. An empty submit is a
+                // no-op, and a command queued by an earlier card survives.
+                let queued = ctx.out.command.take();
+                button(ctx, ui, nooksill_core::i18n::t("Add"), Command::AddUrl);
+                match ctx.out.command.take() {
+                    Some(_) if !ready => ctx.out.command = queued,
+                    other => ctx.out.command = other.or(queued),
                 }
-                let entered = rect
-                    .contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ready && entered {
+                if ready && focused && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     ctx.out.command = Some(Command::AddUrl);
+                    ui.memory_mut(|m| m.surrender_focus(field_id));
                 }
             });
-            ui.label(
-                egui::RichText::new("例：https://github.com —— 名称取域名，图标用首字占位。")
-                    .small()
-                    .weak(),
-            );
         },
     );
 

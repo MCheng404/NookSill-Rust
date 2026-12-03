@@ -126,6 +126,17 @@ impl CalendarWindow {
         self.visible && (self.next_repaint <= Instant::now() || self.renderer.frost_pending())
     }
 
+    /// Follows `WidgetTheme`, which can change while the panel is alive.
+    /// Returns whether the theme actually flipped.
+    pub fn set_dark(&mut self, dark: bool) -> bool {
+        if self.dark == dark {
+            return false;
+        }
+        self.dark = dark;
+        self.next_repaint = Instant::now();
+        true
+    }
+
     /// Follows a "today" that changed across midnight.
     pub fn set_today(&mut self, today: (i32, u32, u32)) {
         if self.today != today {

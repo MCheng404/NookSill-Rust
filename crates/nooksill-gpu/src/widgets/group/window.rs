@@ -64,6 +64,8 @@ impl GroupWindow {
             press: None,
             released: None,
             action: GroupAction::None,
+            scroll: 0.0,
+            open_folder: None,
             next_repaint: None,
         });
         win.attach();
@@ -94,6 +96,10 @@ impl GroupWindow {
 
     /// Opens the panel. `anchor` is the screen rect (physical px) of the
     /// group on the Dock; the panel pops out above it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "面板打开参数较多，拆结构体反而增加调用方样板"
+    )]
     pub fn open(
         &mut self,
         gpu: &Gpu,
@@ -102,9 +108,12 @@ impl GroupWindow {
         anchor: (i32, i32, i32, i32),
         fan: FanSpec,
         edge: nooksill_core::config::Edge,
+        open_folder: Option<String>,
     ) -> Result<(), GpuError> {
         self.title = title.to_owned();
         self.kids = kids;
+        self.open_folder = open_folder;
+        self.scroll = 0.0;
         // A tall column may not fit the screen; the fitting step may fall back
         // to the grid, so the stored spec is what paint and hit tests use.
         let (al, at, ar, ab) = anchor;
@@ -141,8 +150,26 @@ impl GroupWindow {
         );
         self.pos = (x, y);
         self.visible = true;
+        // `GridBlur` is a percentage of the global radius. The backdrop was
+        // just started with the default spec, so scale it in place instead of
+        // restarting the capture thread.
+        if !self.fan.fan && self.fan.grid_blur != 100 {
+            if let Some(mut spec) = self.renderer.frost_spec() {
+                let scaled = (spec.radius as f32 * self.fan.grid_blur as f32 / 100.0)
+                    .round()
+                    .max(1.0) as u32;
+                spec.radius = scaled;
+                self.renderer.set_frost_spec(spec);
+            }
+        }
         self.next_repaint = Some(Instant::now());
         Ok(())
+    }
+
+    /// Path of child `k`; folder rows use this instead of the item list.
+    #[must_use]
+    pub fn kid_path(&self, k: usize) -> Option<String> {
+        self.kids.get(k).map(|kid| kid.path.clone())
     }
 
     pub fn hide(&mut self) {
@@ -166,5 +193,16 @@ impl GroupWindow {
         self.visible
             && (self.next_repaint.is_some_and(|t| t <= Instant::now())
                 || self.renderer.frost_pending())
+    }
+
+    /// Follows `WidgetTheme`, which can change while the panel is alive.
+    /// Returns whether the theme actually flipped.
+    pub fn set_dark(&mut self, dark: bool) -> bool {
+        if self.dark == dark {
+            return false;
+        }
+        self.dark = dark;
+        self.next_repaint = Some(Instant::now());
+        true
     }
 }

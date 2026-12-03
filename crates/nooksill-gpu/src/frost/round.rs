@@ -8,19 +8,12 @@
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Pos2, Rect, Shape, TextureId};
 
+use super::{rim, Rim};
+
 use std::f32::consts::PI;
 
 /// Feather width in logical points; tighter than epaint's default 1.0.
 const FEATHER: f32 = 0.75;
-
-/// Width of the curved glass rim in logical points.
-const RIM_WIDTH: f32 = 9.0;
-
-/// UV bend at the outside of the rim, in logical points.
-const RIM_BEND: f32 = 13.0;
-
-/// Dark-side gain of the curved rim.
-const RIM_DARK_GAIN: f32 = 0.32;
 
 /// Light comes from the top-left, matching the target project's glass shader.
 const LIGHT_DIR: [f32; 2] = [-0.6, -0.8];
@@ -120,15 +113,13 @@ pub(crate) fn fan(
 
 /// Vertex colour for the curved rim. The frosted texture is premultiplied, so
 /// vertex colour can darken the shadow side but cannot brighten past white.
-fn rim_shade(outward: [f32; 2]) -> Color32 {
+fn rim_shade(outward: [f32; 2], gain: f32) -> Color32 {
     let len = outward[0].hypot(outward[1]).max(1e-5);
     let lam = (outward[0] / len) * LIGHT_DIR[0] + (outward[1] / len) * LIGHT_DIR[1];
     if lam >= 0.0 {
         return Color32::WHITE;
     }
-    let v = (255.0 * (1.0 + RIM_DARK_GAIN * lam))
-        .round()
-        .clamp(0.0, 255.0) as u8;
+    let v = (255.0 * (1.0 + gain * lam)).round().clamp(0.0, 255.0) as u8;
     Color32::from_rgb(v, v, v)
 }
 
@@ -142,11 +133,11 @@ fn bent_uv(p: Pos2, outward: [f32; 2], amount: f32, win: [f32; 2]) -> Pos2 {
 /// Frost texture plus a curved, normal-driven rim.
 ///
 /// The blur texture is already low-frequency; sampling it at a slightly
-/// outward-bent UV across three rings makes the border read as thick glass
-/// without a second GPU pass. The last ring stays transparent for AA.
-fn rim_mesh(rect: Rect, points: &[Pos2], tex: TextureId, win: [f32; 2]) -> Mesh {
+/// outward-bent UV across three rings lets the edge read as glass without a
+/// second GPU pass. The last ring stays transparent for AA.
+fn rim_mesh(rect: Rect, points: &[Pos2], tex: TextureId, win: [f32; 2], rim: Rim) -> Mesh {
     let uv = |p: Pos2| bent_uv(p, [0.0, 0.0], 0.0, win);
-    let rim_width = RIM_WIDTH.min(rect.width() * 0.25).min(rect.height() * 0.25);
+    let rim_width = rim.width.min(rect.width() * 0.25).min(rect.height() * 0.25);
     if rim_width <= 0.5 {
         let mut mesh = fan(rect, points, |p| (uv(p), Color32::WHITE));
         mesh.texture_id = tex;
@@ -167,7 +158,7 @@ fn rim_mesh(rect: Rect, points: &[Pos2], tex: TextureId, win: [f32; 2]) -> Mesh 
         let inward = [to_mid.x / len, to_mid.y / len];
         let outward = [-inward[0], -inward[1]];
         let inset = |dist: f32| Pos2::new(p.x + inward[0] * dist, p.y + inward[1] * dist);
-        let color = rim_shade(outward);
+        let color = rim_shade(outward, rim.gain);
 
         mesh.vertices.push(Vertex {
             pos: inset(FEATHER + rim_width),
@@ -176,12 +167,12 @@ fn rim_mesh(rect: Rect, points: &[Pos2], tex: TextureId, win: [f32; 2]) -> Mesh 
         });
         mesh.vertices.push(Vertex {
             pos: inset(FEATHER + rim_width * 0.5),
-            uv: bent_uv(p, outward, RIM_BEND * 0.5, win),
+            uv: bent_uv(p, outward, rim.bend * 0.5, win),
             color,
         });
         mesh.vertices.push(Vertex {
             pos: inset(FEATHER),
-            uv: bent_uv(p, outward, RIM_BEND, win),
+            uv: bent_uv(p, outward, rim.bend, win),
             color,
         });
         mesh.vertices.push(Vertex {
@@ -233,7 +224,7 @@ pub fn image(rect: Rect, radius: f32, tex: TextureId, win: [f32; 2]) -> Shape {
         return Shape::image(tex, rect, quad, Color32::WHITE);
     }
     let points = outline(rect, r);
-    Shape::mesh(rim_mesh(rect, &points, tex, [win_w, win_h]))
+    Shape::mesh(rim_mesh(rect, &points, tex, [win_w, win_h], rim()))
 }
 
 #[cfg(test)]
@@ -262,10 +253,45 @@ mod tests {
 
     #[test]
     fn curved_rim_shade_is_directional() {
-        let lit = rim_shade(LIGHT_DIR);
-        let dark = rim_shade([-LIGHT_DIR[0], -LIGHT_DIR[1]]);
+        let gain = Rim::STANDARD.gain;
+        let lit = rim_shade(LIGHT_DIR, gain);
+        let dark = rim_shade([-LIGHT_DIR[0], -LIGHT_DIR[1]], gain);
         assert_eq!(lit, Color32::WHITE, "lit normals keep the frosted texture");
         assert!(dark.r() < 255, "shadow normals darken the texture");
+    }
+
+    /// The rim hints at depth, it must not become a frame. Pinned on the light
+    /// preset explicitly so a global weight change elsewhere cannot skew it.
+    #[test]
+    fn the_rim_stays_light() {
+        let darkest = rim_shade([-LIGHT_DIR[0], -LIGHT_DIR[1]], Rim::LIGHT.gain);
+        assert!(darkest.r() >= 200, "shadow side dropped to {}", darkest.r());
+        // Measure the band off the mesh, not off the constant: the first ring
+        // vertex sits FEATHER + rim width inside the boundary point.
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 120.0));
+        let points = outline(rect, 18.0);
+        let mesh = rim_mesh(
+            rect,
+            &points,
+            TextureId::Managed(1),
+            [200.0, 120.0],
+            Rim::LIGHT,
+        );
+        let band = (points[0] - mesh.vertices[1].pos).length();
+        assert!(band <= 6.0, "rim band grew to {band:.2}pt");
+    }
+
+    /// A heavier preset must actually widen the band, or the setting is a no-op.
+    #[test]
+    fn a_heavier_preset_widens_the_band() {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 120.0));
+        let points = outline(rect, 18.0);
+        let band = |r: Rim| {
+            let m = rim_mesh(rect, &points, TextureId::Managed(1), [200.0, 120.0], r);
+            (points[0] - m.vertices[1].pos).length()
+        };
+        assert!(band(Rim::LIGHT) < band(Rim::STANDARD));
+        assert!(band(Rim::STANDARD) < band(Rim::THICK));
     }
 
     #[test]
@@ -275,7 +301,7 @@ mod tests {
         // to the same border value and hides the bend entirely.
         let p = Pos2::new(100.0, 60.0);
         let straight = bent_uv(p, [0.0, 0.0], 0.0, win);
-        let bent = bent_uv(p, [0.0, -1.0], RIM_BEND, win);
+        let bent = bent_uv(p, [0.0, -1.0], Rim::LIGHT.bend, win);
         assert!((straight.x - 0.5).abs() < 1e-6);
         assert!(
             bent.y < straight.y,

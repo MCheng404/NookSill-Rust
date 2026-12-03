@@ -95,6 +95,13 @@ impl FrameSlot {
         }
     }
 
+    pub(super) fn set_material_clip(&mut self, clips: &[nooksill_gpu::present::Clip]) {
+        match self {
+            Self::Gpu(f) => f.set_material_clip(clips),
+            Self::Soft(f) => f.set_material_clip(clips),
+        }
+    }
+
     pub(super) fn set_reflection(&mut self, spec: Option<Reflection>) {
         match self {
             Self::Gpu(f) => f.set_reflection(spec),

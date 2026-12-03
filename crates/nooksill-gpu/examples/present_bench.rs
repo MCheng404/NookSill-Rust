@@ -78,6 +78,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         1000.0 / full.mean,
         1000.0 / part.mean
     );
+
+    // The other two modes present through a different surface, so the layered
+    // numbers above say nothing about them. Same window, same frame.
+    println!(
+        "\n{:<10} {:>10} {:>10} {:>10}",
+        "mode", "upload", "present", "total"
+    );
+    for (label, mode) in [
+        ("capture", nooksill_gpu::frost::Mode::Capture),
+        ("alpha", nooksill_gpu::frost::Mode::RedirectionAlpha),
+        ("host", nooksill_gpu::frost::Mode::HostBackdrop),
+    ] {
+        nooksill_gpu::frost::set_mode(mode);
+        let up = sample(iters, || presenter.upload_rgba_strided(&src, stride));
+        let pr = sample(iters, || {
+            if presenter.present(hwnd, 0, 0).is_err() {
+                failures += 1;
+            }
+        });
+        // A real frame alternates the two, which is what the renderers do.
+        let both = sample(iters, || {
+            presenter.upload_rgba_strided(&src, stride);
+            if presenter.present(hwnd, 0, 0).is_err() {
+                failures += 1;
+            }
+        });
+        println!(
+            "{label:<10} {:>10.3} {:>10.3} {:>10.3}",
+            up.mean, pr.mean, both.mean
+        );
+    }
+    nooksill_gpu::frost::set_mode(nooksill_gpu::frost::Mode::Capture);
+
+    // Where the coverage work goes: packing walks the frame, publishing only
+    // touches the bit array (1 bit per pixel).
+    let pixels = width as usize * height as usize;
+    let mut bits = vec![0u64; pixels.div_ceil(64)];
+    let frame = vec![1u8; pixels * 4];
+    let pk = sample(iters, || {
+        nooksill_gpu::present::hit::pack(&frame, pixels, &mut bits);
+    });
+    pk.row("hit::pack (separate)");
+    let pb = sample(iters, || {
+        nooksill_gpu::present::hit::publish(hwnd, width, height, &bits);
+    });
+    pb.row("hit::publish (same)");
+    nooksill_gpu::present::hit::clear(hwnd);
     if failures > 0 {
         println!("failures: {failures} - timings above are not trustworthy");
     }

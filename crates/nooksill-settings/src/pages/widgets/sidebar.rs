@@ -3,10 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Color32, CornerRadius, FontId, Rect, Sense, Ui, Vec2, WidgetInfo};
+use egui::{Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo};
 
 use crate::pages::nav::{NavGroup, NavItem};
-use crate::pages::NavWipe;
+use crate::pages::{NavWipe, Page};
 
 use super::motion::magnet_offset;
 use super::*;
@@ -68,58 +68,145 @@ fn reveal_clip(rows: &[Rect], wipe: Option<(f32, bool)>, col: Rect) -> Rect {
 
 fn primary(ui: &mut Ui, state: &mut SettingsState, wipe: Option<(f32, bool)>) {
     let filter = state.nav_filter.trim().to_lowercase();
-    let mut rows: Vec<(NavItem, Rect, egui::Response)> = Vec::new();
+    // (item, label, rect, response, is a content-search result)
+    let mut rows: Vec<(NavItem, String, Rect, egui::Response, bool)> = Vec::new();
     for item in NavItem::PRIMARY {
         if !item.matches(&filter) {
             continue;
         }
-        let (rect, resp) = nav_row(ui, item.label(), item.owns(state.page));
-        rows.push((item, rect, resp));
+        let id = egui::Id::unique(("nav_item", format!("{item:?}")));
+        let (rect, resp) = nav_row(ui, item.label(), item.owns(state.page), id);
+        rows.push((item, item.label().to_owned(), rect, resp, false));
     }
 
-    // Apply the click before painting: the pill then starts from where it was
-    // and heads for the new row in this very frame.
-    let clicked = rows.iter().position(|(_, _, r)| r.clicked());
+    // A search that matches a control rather than a nav label gets its own
+    // result rows: tapping one lands on the page that owns the control.
+    if !filter.is_empty() {
+        let shown: Vec<Page> = rows
+            .iter()
+            .filter_map(|(item, _, _, _, result)| match item {
+                NavItem::Page(p) if !result => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let found: Vec<_> = crate::pages::search::hits(&filter)
+            .into_iter()
+            .filter(|(page, _)| !shown.contains(page))
+            .collect();
+        if !found.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(nooksill_core::i18n::t("Search results"))
+                    .size(12.0)
+                    .weak(),
+            );
+            for (page, label) in found {
+                let id = egui::Id::unique(("nav_result", format!("{page:?}"), label));
+                let (rect, resp) = nav_row(ui, label, false, id);
+                let resp = resp.on_hover_text(page.title());
+                rows.push((NavItem::Page(page), label.to_owned(), rect, resp, true));
+            }
+        }
+    }
+
+    // The cursor is our own state, not egui focus: a self-drawn row can be
+    // reached by Tab, but ArrowUp/Down and Enter must work without it.
+    // It starts at the selected row and stays hidden until an arrow is used.
+    let selected = rows
+        .iter()
+        .position(|(item, _, _, _, result)| !result && item.owns(state.page));
+    if consume_key(ui, egui::Key::ArrowDown) {
+        let from = state.nav_cursor.unwrap_or(selected.unwrap_or(0));
+        state.nav_cursor = Some(step_cursor(from, rows.len(), 1));
+    }
+    if consume_key(ui, egui::Key::ArrowUp) {
+        let from = state.nav_cursor.unwrap_or(selected.unwrap_or(0));
+        state.nav_cursor = Some(step_cursor(from, rows.len(), -1));
+    }
+    state.nav_cursor = state
+        .nav_cursor
+        .map(|c| c.min(rows.len().saturating_sub(1)));
+
+    let enter = consume_key(ui, egui::Key::Enter) || consume_key(ui, egui::Key::Space);
+    let right = consume_key(ui, egui::Key::ArrowRight);
+    // egui reports Enter on a focused row as a click; when our cursor drove
+    // the key, the click must not move the cursor back to the focused row.
+    let activate = if enter || right {
+        Some(state.nav_cursor.unwrap_or(selected.unwrap_or(0)))
+    } else {
+        let i = rows.iter().position(|(_, _, _, r, _)| r.clicked());
+        if i.is_some() {
+            state.nav_cursor = None;
+        }
+        i
+    };
+    let clicked = activate;
     if let Some(i) = clicked {
         state.tip = None;
         state.tip_hover = None;
-        apply(rows[i].0, state, &filter);
+        state.nav_cursor = None;
+        if rows[i].4 {
+            if let NavItem::Page(page) = rows[i].0 {
+                open_page(state, page);
+            }
+        } else {
+            apply(rows[i].0, state, &filter);
+        }
     }
 
     let col = ui.max_rect();
-    let rects: Vec<Rect> = rows.iter().map(|(_, r, _)| *r).collect();
+    let rects: Vec<Rect> = rows.iter().map(|(_, _, rect, _, _)| *rect).collect();
     let clip = reveal_clip(&rects, wipe, col);
     let selected = rows
         .iter()
-        .find(|(item, _, _)| item.owns(state.page))
-        .map(|(_, rect, _)| *rect);
+        .find(|(item, _, _, _, result)| !result && item.owns(state.page))
+        .map(|(_, _, rect, _, _)| *rect);
     match selected {
         Some(to) => draw_pill(ui, clip, state, to),
         None => state.nav_pill = None,
     }
-    for (item, rect, resp) in &rows {
+    for (i, (item, label, rect, resp, result)) in rows.iter().enumerate() {
         paint_nav_row(
             ui,
             clip,
             *rect,
-            item.label(),
-            item.owns(state.page),
+            label,
+            !result && item.owns(state.page),
             resp.hovered(),
+            Some(i) == state.nav_cursor,
         );
     }
 
     // Only a plain page can be auto-selected: jumping into a group on a search
     // keystroke would replace the whole column unexpectedly.
     if clicked.is_none() && selected.is_none() {
-        if let Some(p) = rows.iter().find_map(|(item, _, _)| match item {
-            NavItem::Page(p) => Some(*p),
-            NavItem::Group(_) => None,
+        if let Some(p) = rows.iter().find_map(|(item, _, _, _, result)| match item {
+            NavItem::Page(p) if !result => Some(*p),
+            _ => None,
         }) {
             state.primary = NavItem::Page(p);
             state.page = p;
             state.sub = None;
         }
     }
+}
+
+/// Opens a page from a content-result row, restoring its group and tab strip.
+fn open_page(state: &mut SettingsState, page: Page) {
+    state.tip = None;
+    state.tip_hover = None;
+    if let Some(group) = NavGroup::containing(page) {
+        state.primary = NavItem::Group(group);
+        state.sub = Some(group);
+        state.nav_wipe = Some(NavWipe {
+            down: true,
+            at: Instant::now(),
+        });
+    } else {
+        state.primary = NavItem::Page(page);
+        state.sub = None;
+    }
+    state.page = page;
 }
 
 fn apply(item: NavItem, state: &mut SettingsState, filter: &str) {
@@ -140,6 +227,11 @@ fn apply(item: NavItem, state: &mut SettingsState, filter: &str) {
                 .tabs()
                 .iter()
                 .find(|p| !filter.is_empty() && p.title().to_lowercase().contains(filter))
+                .or_else(|| {
+                    g.tabs().iter().find(|p| {
+                        !filter.is_empty() && super::super::search::page_matches(**p, filter)
+                    })
+                })
                 .copied()
                 .unwrap_or(g.tabs()[0]);
         }
@@ -154,22 +246,55 @@ fn tabs(ui: &mut Ui, state: &mut SettingsState, group: NavGroup, wipe: Option<(f
 
     let mut rows: Vec<(Page, Rect, egui::Response)> = Vec::new();
     for p in group.tabs() {
-        if !filter.is_empty() && !p.title().to_lowercase().contains(&filter) {
+        if !filter.is_empty() && !super::super::search::page_matches(*p, &filter) {
             continue;
         }
-        let (rect, resp) = nav_row(ui, p.title(), state.page == *p);
+        let id = egui::Id::unique(("nav_tab", format!("{p:?}")));
+        let (rect, resp) = nav_row(ui, p.title(), state.page == *p, id);
         rows.push((*p, rect, resp));
     }
 
-    let clicked = rows.iter().position(|(_, _, r)| r.clicked());
-    if let Some(i) = clicked {
-        state.tip = None;
-        state.tip_hover = None;
-        state.page = rows[i].0;
-    }
     let col = ui.max_rect();
     let rects: Vec<Rect> = rows.iter().map(|(_, r, _)| *r).collect();
     let clip = reveal_clip(&rects, wipe, col);
+    let back = back_row(ui, clip);
+
+    let selected = rows.iter().position(|(p, _, _)| *p == state.page);
+    if consume_key(ui, egui::Key::ArrowDown) {
+        let from = state.nav_cursor.unwrap_or(selected.unwrap_or(0));
+        state.nav_cursor = Some(step_cursor(from, rows.len(), 1));
+    }
+    if consume_key(ui, egui::Key::ArrowUp) {
+        let from = state.nav_cursor.unwrap_or(selected.unwrap_or(0));
+        state.nav_cursor = Some(step_cursor(from, rows.len(), -1));
+    }
+    state.nav_cursor = state
+        .nav_cursor
+        .map(|c| c.min(rows.len().saturating_sub(1)));
+
+    let enter = consume_key(ui, egui::Key::Enter) || consume_key(ui, egui::Key::Space);
+    let right = consume_key(ui, egui::Key::ArrowRight);
+    let activate = if enter || right {
+        Some(state.nav_cursor.unwrap_or(selected.unwrap_or(0)))
+    } else {
+        let i = rows.iter().position(|(_, _, r)| r.clicked());
+        if i.is_some() {
+            state.nav_cursor = None;
+        }
+        i
+    };
+    let clicked = activate;
+    if let Some(i) = clicked {
+        state.tip = None;
+        state.tip_hover = None;
+        state.nav_cursor = None;
+        state.page = rows[i].0;
+    }
+    let left = consume_key(ui, egui::Key::ArrowLeft);
+    if back.clicked() || (left && state.modal.is_none() && state.tip.is_none()) {
+        go_back(state);
+    }
+
     let selected = rows
         .iter()
         .find(|(p, _, _)| *p == state.page)
@@ -178,8 +303,16 @@ fn tabs(ui: &mut Ui, state: &mut SettingsState, group: NavGroup, wipe: Option<(f
         Some(to) => draw_pill(ui, clip, state, to),
         None => state.nav_pill = None,
     }
-    for (p, rect, resp) in &rows {
-        paint_nav_row(ui, clip, *rect, p.title(), *p == state.page, resp.hovered());
+    for (i, (p, rect, resp)) in rows.iter().enumerate() {
+        paint_nav_row(
+            ui,
+            clip,
+            *rect,
+            p.title(),
+            *p == state.page,
+            resp.hovered(),
+            Some(i) == state.nav_cursor,
+        );
     }
     if clicked.is_none() && selected.is_none() {
         if let Some((p, _, _)) = rows.first() {
@@ -187,10 +320,11 @@ fn tabs(ui: &mut Ui, state: &mut SettingsState, group: NavGroup, wipe: Option<(f
         }
     }
 
-    // Escape steps out of the group. A focused text field consumes it first
-    // (egui surrenders focus on Escape), and an open popup or editor owns it,
-    // so this only fires when the column itself has focus.
-    let typing = ui.memory(|m| m.focused().is_some());
+    // Escape steps out of the group. A text field, combo or editor owns Escape
+    // when it has focus; a navigation row does not.
+    let typing = ui
+        .memory(|m| m.focused())
+        .is_some_and(|id| !rows.iter().any(|(_, _, r)| r.id == id));
     if !typing
         && state.modal.is_none()
         && state.tip.is_none()
@@ -198,8 +332,6 @@ fn tabs(ui: &mut Ui, state: &mut SettingsState, group: NavGroup, wipe: Option<(f
     {
         go_back(state);
     }
-
-    back_row(ui, state, clip);
 }
 
 /// Returns to the primary column, keeping the group highlighted.
@@ -217,7 +349,7 @@ fn go_back(state: &mut SettingsState) {
 }
 
 /// Bottom-pinned return row; it stays visible while the tab strip scrolls.
-fn back_row(ui: &mut Ui, state: &mut SettingsState, clip: Rect) {
+fn back_row(ui: &mut Ui, clip: Rect) -> egui::Response {
     let area = ui.max_rect();
     let h = NAV_ITEM_H.min(area.height());
     let rect = Rect::from_min_size(
@@ -268,24 +400,72 @@ fn back_row(ui: &mut Ui, state: &mut SettingsState, clip: Rect) {
         vis.weak_text_color(),
     );
     resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label));
-    if resp.clicked() {
-        go_back(state);
-    }
+    resp
 }
 
 /// Allocates one full-width navigation row; painting happens in a second pass
 /// so the sliding pill can sit below every label.
-fn nav_row(ui: &mut Ui, text: &str, selected: bool) -> (Rect, egui::Response) {
+fn nav_row(ui: &mut Ui, text: &str, selected: bool, id: egui::Id) -> (Rect, egui::Response) {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, NAV_ITEM_H), Sense::click());
+    // Stable ids: focus survives to the next frame only when the widget is
+    // allocated under the same id, not an `Id::unique()` per frame.
+    let (rect, resp) = ui
+        .push_id(id, |ui| {
+            ui.allocate_exact_size(
+                Vec2::new(width, NAV_ITEM_H),
+                Sense::CLICK | Sense::focusable_noninteractive(),
+            )
+        })
+        .inner;
     // Self-drawn widgets must report themselves, or screen readers and
     // kittest cannot find the node.
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, selected, text));
+    if resp.clicked() {
+        resp.request_focus();
+    }
     (rect, resp)
 }
 
+/// Consumes one key-press event so a multi-step harness frame moves once.
+fn consume_key(ui: &Ui, key: egui::Key) -> bool {
+    let mut pressed = false;
+    ui.input_mut(|i| {
+        if let Some(pos) = i.events.iter().position(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: k,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } if *k == key
+            )
+        }) {
+            i.events.remove(pos);
+            pressed = true;
+        }
+    });
+    pressed
+}
+
+/// Advances an index over `len` rows, wrapping at both ends.
+fn step_cursor(cursor: usize, len: usize, delta: i32) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (cursor as i32 + delta).rem_euclid(len as i32) as usize
+}
+
 /// Label and hover fill of one row; the selection background is the pill.
-fn paint_nav_row(ui: &Ui, clip: Rect, rect: Rect, text: &str, selected: bool, hovered: bool) {
+fn paint_nav_row(
+    ui: &Ui,
+    clip: Rect,
+    rect: Rect,
+    text: &str,
+    selected: bool,
+    hovered: bool,
+    focused: bool,
+) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -296,8 +476,19 @@ fn paint_nav_row(ui: &Ui, clip: Rect, rect: Rect, text: &str, selected: bool, ho
     if hovered && !selected {
         p.rect_filled(draw, CornerRadius::same(13), hover(ui));
     }
+    if focused {
+        // Keyboard users need to see where Tab / the arrow keys landed.
+        p.rect_stroke(
+            draw.shrink(0.5),
+            CornerRadius::same(13),
+            Stroke::new(1.0, vis.selection.stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
     let fg = if selected {
-        vis.selection.stroke.color
+        // The accent paints the pill; accent text on an accent-tinted pill
+        // loses contrast in light themes with a pale system colour.
+        vis.strong_text_color()
     } else if hovered {
         vis.strong_text_color()
     } else {

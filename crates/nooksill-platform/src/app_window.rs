@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -292,6 +292,61 @@ pub fn activate(exe: &str, toggle: bool) -> Activation {
     Activation::Refused
 }
 
+/// Activate a whole app group, using taskbar-style multi-window rules.
+///
+/// The pure decision lives in `core::multiwindow`; this function supplies the
+/// live window state and performs the Win32 calls on the caller's thread.
+#[must_use]
+pub fn activate_group(exe: &str, toggle: bool) -> Activation {
+    let windows = running_windows()
+        .remove(&exe.to_lowercase())
+        .unwrap_or_default();
+    let refs: Vec<nooksill_core::multiwindow::WindowRef> = windows
+        .iter()
+        .map(|w| {
+            let h = HWND(w.hwnd as *mut core::ffi::c_void);
+            nooksill_core::multiwindow::WindowRef {
+                hwnd: w.hwnd,
+                minimized: unsafe { IsIconic(h).as_bool() },
+                // A child or sibling can hold focus; `in_front` also covers the
+                // same-process and unobstructed cases used by plain clicks.
+                foreground: in_front(h),
+            }
+        })
+        .collect();
+    match nooksill_core::multiwindow::group_click(&refs, toggle) {
+        nooksill_core::multiwindow::GroupAction::Launch => Activation::NotRunning,
+        nooksill_core::multiwindow::GroupAction::MinimizeAll => {
+            for r in &refs {
+                let h = HWND(r.hwnd as *mut core::ffi::c_void);
+                // SAFETY: handles came from `EnumWindows` in this call.
+                unsafe {
+                    let _ = ShowWindow(h, SW_MINIMIZE);
+                }
+            }
+            Activation::Minimized
+        }
+        nooksill_core::multiwindow::GroupAction::Focus(hwnd) => {
+            let h = HWND(hwnd as *mut core::ffi::c_void);
+            // SAFETY: the handle came from `EnumWindows` in this call.
+            unsafe {
+                let restored = IsIconic(h).as_bool();
+                if restored {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                }
+                if force_foreground(h) {
+                    return if restored {
+                        Activation::Restored
+                    } else {
+                        Activation::Foreground
+                    };
+                }
+            }
+            Activation::Refused
+        }
+    }
+}
+
 /// Whether `hwnd` is "in front", so a click should minimize it.
 ///
 /// True if it is the foreground window, shares a process with it (a multi-window
@@ -429,6 +484,25 @@ struct CloseCtx {
     want: String,
     found: bool,
     by_pid: HashMap<u32, Option<String>>,
+}
+
+/// Close one window by posting `WM_CLOSE` to its top-level handle.
+#[must_use]
+pub fn close_window(hwnd: isize) -> bool {
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    if h.is_invalid() {
+        return false;
+    }
+    // SAFETY: the handle came from `EnumWindows`; a dead window simply fails.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+            Some(h),
+            windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+        .is_ok()
+    }
 }
 
 /// Make the app exit by posting `WM_CLOSE` to each of its windows.

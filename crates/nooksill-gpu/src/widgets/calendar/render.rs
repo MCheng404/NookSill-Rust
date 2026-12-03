@@ -13,11 +13,11 @@ impl CalendarWindow {
         let state = self.state.clone();
         let today = self.today;
         let hover = self.hover;
-        let frosted = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         let raw = self.input.take(self.renderer.size(), self.ppp);
         let mut hits = Hits::default();
         self.renderer.render(gpu, raw, hwnd, pos, |ui| {
-            hits = draw_panel(ui, dark, frosted, &state, today, hover);
+            hits = draw_panel(ui, dark, backdrop, &state, today, hover);
         })?;
         self.hits = hits;
         // Push the alarm out after painting. The panel has no animation timer

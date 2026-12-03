@@ -380,8 +380,8 @@ cargo run -q -p nooksill-core --example config_table     # 重新生成 CONFIG.m
 | job | 触发 | 干什么 |
 |---|---|---|
 | `gate` | 每次 push（任意分支）/ PR | 注释 / 规模 / 提交信息三个文本门禁（bash，含 `--self-test`）→ `fmt --check` → `clippy -D warnings` → `--lib --tests`，与本地 `--gate` 同一批命令 |
-| `debug` | 每次 push（任意分支）/ 手动触发 | `package.sh`（构建号 = `git rev-list --count HEAD`，与本地同一套）→ 上传 Actions 产物（`NookSill-<ver>-win64-debug.exe` + `.sha256`，保留 14 天）；默认**再发一条 rolling Pre-Release** |
-| `release` | 推 `v*` 标签 | 校验标签与 `Cargo.toml` 一致 → `package.sh --release` → 发**正式 Release**（资产是裸 exe + `.sha256`；非草稿、非预发布、抢 `Latest`） |
+| `debug` | 每次 push（任意分支）/ 手动触发 | `package.sh`（构建号 = `git rev-list --count HEAD`，与本地同一套）→ 上传 Actions 产物（`NookSill-<ver>-win64-debug.zip` + `.zip.sha256`，保留 14 天）；默认**再发一条 rolling Pre-Release** |
+| `release` | 推 `v*` 标签 | 校验标签与 `Cargo.toml` 一致 → `package.sh --release` → 发**正式 Release**（资产是可移植 zip + `.zip.sha256`，另附 Setup.exe；非草稿、非预发布、抢 `Latest`） |
 
 四个 JS action 都声明 `runs.using: node24`（逐个核对上游 `action.yml`）：
 `checkout@v6`、`step-security/msvc-dev-cmd@v1.13.1`、`upload-artifact@v6`、
@@ -433,21 +433,65 @@ git tag v0.9.26 && git push origin v0.9.26
 - **标签与版本号强校验**：打错标签（比如 `v0.9.26` 而 Cargo 还是 `0.9.25`）
   直接 fail，而不是发出一个版本号对不上的包。
 
-### 8.4 两个更新通道
+### 8.4 本地 WSL 快速模拟 workflow
+
+WSL 里直接调用 Windows 的 `cargo.exe`，不把项目编译成 Linux 二进制；这样
+检查速度接近 CI，又不用真的推一次 Actions。
+
+```bash
+# 快速检查：文本门禁 + fmt + workflow 资产规则 + 现有 zip 解压/探针
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/d/work/MiniDock-rs && ./scripts/ci-local-wsl.sh --channel release'
+
+# 完整检查：再加 clippy 与 workspace 测试
+wsl -d Ubuntu-24.04 -- bash -c 'cd /mnt/d/work/MiniDock-rs && ./scripts/ci-local-wsl.sh --full --channel release'
+```
+
+脚本行为：
+
+| 步骤 | 内容 |
+|---|---|
+| 1 | `check-comments` / `check-size` / `check-commit-msg` 自检 |
+| 2 | `cargo.exe fmt --all -- --check` |
+| 3 | 检查 workflow 必须上传 `dist/*.zip`、`.zip.sha256`、Setup.exe，不能再上传裸 exe |
+| 4 | `--full` 时跑 clippy 与 `--lib --tests` |
+| 5 | 选最新 zip，校验内容/校验和，解压后跑 `--menu-hook-probe`；正式通道检查 `dist/setup/*.exe` |
+
+限制：脚本**只读现有 dist 产物**，不会重新编译打包。代码改动后先在 Windows
+跑 `./scripts/package.sh --release` 和安装器构建，再执行 WSL 模拟。WSL 路径必须
+在 `/mnt/<盘符>/...`，否则 Windows exe 无法从 Linux 临时目录启动。
+
+### 8.5 构建 Setup.exe
+
+参考 `TIANLI0/THRM` 的 FluentSetup 流程：先把裸 exe 与 hook DLL 放进
+`installer/bin/`，再由 FluentSetup 生成安装器。
+
+```bash
+mkdir -p installer/bin
+cp dist/NookSill-2.0.1-win64.exe installer/bin/nooksill-dock.exe
+cp dist/nooksill-menu-hook-2.0.1.dll installer/bin/
+fsetup.exe build installer/fluentsetup.json -D Version=2.0.1
+# 输出 dist/setup/NookSill-2.0.1-Setup.exe
+```
+
+CI 的 `stage installer source` 已包含这两次复制；`fluentsetup.json` 的
+`files.source` 是相对 `installer/` 的 `bin`，输出目录是相对它的
+`../dist/setup`。
+
+### 8.6 两个更新通道
 
 应用内更新把这两条发布线当成通道，由 `[advanced] UpdChannel` 选择：
 
 | 通道 | 来源 | CI 触发 | 资产 |
 |---|---|---|---|
-| 稳定版（`0`） | 正式 Release | 推 `v*` 标签 | `NookSill-X.Y.Z-win64.exe` + `.sha256` |
-| 测试版（`1`） | 滚动 Pre-Release | 默认分支每次提交，tag 固定 `dev` | `NookSill-X.Y.Z-<构建号>-<sha>-win64-debug.exe` + `.sha256` |
+| 稳定版（`0`） | 正式 Release | 推 `v*` 标签 | `NookSill-X.Y.Z-win64.zip` + `.zip.sha256` |
+| 测试版（`1`） | 滚动 Pre-Release | 默认分支每次提交，tag 固定 `dev` | `NookSill-X.Y.Z-<构建号>-<sha>-win64-debug.zip` + `.zip.sha256` |
 
 更新器只请求一次 `GET /releases?per_page=15`，按 `draft` / `prerelease` 本地分流；
 ETag 落盘做条件请求，校验优先用 API 的 `assets[].digest`。所以 CI **不要**改
 `per_page` 或给 `dev` 换成每次一个新 tag —— 前者会让缓存失效，后者会刷屏且
 让测试通道找不到固定入口。Release 资产必须保持公开匿名可读，客户端不能带凭据。
 
-### 8.5 工具链跟随 stable，升级时要两边验证
+### 8.7 工具链跟随 stable，升级时要两边验证
 
 `rust-toolchain.toml` 只声明 `channel = "stable"`，CI 的
 `dtolnay/rust-toolchain@stable` 也跟随上游最新 stable，**两边都不锁版本号**。

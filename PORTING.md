@@ -725,3 +725,39 @@ SbPopFrost SbAutoOpaque TaskPeek FrostHold AnimSpeed FanReverse LogCollect
   在 §9.7 顶部，改完 `NUMERIC_KEYS` 值得再跑一次。
 - **验收优先做工具**。倒影那种"只有真跑才看得见"的东西，靠读代码是验不出来的；
   `dock_shot` / `settings_shot` 各花 40 行，换回来的是可复现的像素证据。
+
+---
+
+## 十一、上游 v2.9.0 增量（2026-11-30 比对）
+
+基线：v2.9.0 发布源码（`minidock.c` 23 773 行、270 键）与 v2.8.8 发布源码
+（21 636 行、242 键）逐函数 diff，增量 5 084 行、28 个新键。GitHub tag
+`v2.9.0` 的 `MiniDock-source` 与 v2.8.5 相同，**不能拿 tag 当基线**，要用
+release 资产里的 `MiniDock-2.9.0-source.zip`。
+
+### 11.1 已同步（本轮）
+
+| 项 | 上游出处 | 落点 |
+|---|---|---|
+| 文件夹默认网格 / 悬停打开 / 网格面板外观 | `FolderGrid` `GridOp` `GridRad` `GridBlur` `FolderViewEff` | `core::config` + `gpu::group_win` + 主循环 |
+| 每文件夹排序 / 升序 / 显示方式 | `FV_SORT` `FV_ASC` `FV_VIEW`（`appmode` 高位） | `core::item` + 文件夹右键菜单 |
+| 弧形末项改为「打开」箭头 | `ShowFan` / `FanDraw` | `gpu::group_win` 的 `KidRole::OpenFolder` |
+| 网格滚动 | `GridScrollTo` / `WM_MOUSEWHEEL` | `GroupWindow::on_message` |
+| RaiseAbove 让位 | `OverlayProc` / `SysMenuUp` / `RaiseSysMenu` | `platform::overlay` + `App::step_overlay` |
+| 返回桌面小组件 | `DrawDeskWidget` / `ToggleDesktop` | `WidgetKind::Desk` + `sysact::DesktopToggle` |
+| 输入法小组件菜单 | `ImeShowKeyboard` / `ImeShowEmoji` / `ImeSwitchTo` | `WidgetKind::Ime` + `platform::ime` |
+| 小组件填充色 / 独立不透明度 | `WFg` / `WOpOn` / `WOp` | `Dock::widget_ink` / `widget_opacity` |
+| 栏体与小组件条间距 | `WDockGap` / `GapZone` / `DrawGapHandle` | `layout::WidgetStrip::bar_gap` + `dock/input/gap.rs` |
+| 右键菜单不透明度 / 模糊度 | `MenuOp` / `MenuBlur` / `MenuBlurOp` | `menu` 绘制 + `frost_spec_scaled` |
+
+### 11.2 未同步（另开一轮）
+
+| 项 | 原因 |
+|---|---|
+| 顶栏 `Sb*` / `Tb*` | 用户明确排除；`PORTING` §9.4 已有“不做”决定 |
+| 自定义小组件 `Cw*`（8 个） | 需要编辑对话框、图标选择与 `[CustWidgets]` 段，规模独立 |
+| 小组件组 `Wg*` | 依赖自定义小组件与 widget hub 弹层 |
+| 启动台材质 / 图标大小 / 小启动台 | 属启动台子系统，不是 Dock 条 |
+| 任务栏透明 `taskbar_tap` | 需要注入 `minidock_tap.dll`，属任务栏接管 |
+| 性能页高耗能开关 / `TrimMemSoon` | 属性能与内存策略，不是 Dock 视觉/交互 |
+| 弧形逐项展开动画 | 需要每帧重绘 11 个槽位，本轮先保布局与命中 |

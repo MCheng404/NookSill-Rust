@@ -15,11 +15,11 @@
     "appUserModelId": "MCheng404.NookSill"
   },
   "files": {
-    "source": "installer/bin",
+    "source": "bin",
     "include": ["**/*"],
     "exclude": ["**/*.pdb"],
     "extra": [
-      { "source": "plugins", "target": "plugins" }
+      { "source": "../plugins", "target": "plugins" }
     ]
   },
   "install": {
@@ -38,7 +38,7 @@
     "theme": "system"
   },
   "output": {
-    "directory": "dist/setup",
+    "directory": "../dist/setup",
     "fileName": "NookSill-$(Version)-Setup.exe",
     "compression": "normal",
     "architecture": "x64"

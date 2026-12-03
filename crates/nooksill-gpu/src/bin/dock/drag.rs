@@ -85,7 +85,9 @@ pub(super) fn dock_on_item(dock: &Dock, u: f32, v: f32) -> bool {
 /// system sends no `WM_SETCURSOR` while the mouse is captured, so duplicate
 /// logic reverts to the arrow mid-drag.
 pub(super) fn dock_cursor(dock: &Dock, u: f32, v: f32) {
-    if dock.sep_cursor(u, v) {
+    if dock.gap_dragging() || dock.gap_zone(u, v).is_some() {
+        nooksill_gpu::cursor::set(nooksill_gpu::cursor::size_we());
+    } else if dock.sep_cursor(u, v) {
         nooksill_gpu::cursor::set(nooksill_gpu::cursor::size_ns());
     } else {
         nooksill_gpu::cursor::set_hand_if(dock_on_item(dock, u, v));

@@ -5,6 +5,43 @@ use super::satellite::{ensure_launchpad, ensure_settings};
 use super::*;
 
 impl App {
+    /// Push the resolved `WidgetTheme` into panels that already exist.
+    ///
+    /// Every panel bakes `dark` into its constructor, and nothing rebuilds them
+    /// on a theme change: `drop_panels_keeping_state` only runs for a DPI change
+    /// or the idle device release. With `PreloadPanels` on, all of them exist
+    /// from startup, so without this they would keep the theme they were born
+    /// with until the next restart. Returns whether anything changed, so the
+    /// caller asks for one more frame.
+    pub(super) fn sync_widget_theme(&mut self) -> bool {
+        let dark = self.dock.cfg.widget_is_dark(self.system_dark);
+        let mut changed = false;
+        if let Some(w) = self.calendar_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        if let Some(w) = self.cc_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        if let Some(w) = self.resmon_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        if let Some(w) = self.tool_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        if let Some(w) = self.note_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        if let Some(w) = self.group_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        if let Some(w) = self.launchpad_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        if let Some(w) = self.tray_slot.as_mut() {
+            changed |= w.set_dark(dark);
+        }
+        changed
+    }
     /// Debug hook: `NOOKSILL_DEBUG_OPEN=cc|launchpad|calendar|tool|resmon|settings`
     /// opens that panel once after startup.
     ///
@@ -28,7 +65,7 @@ impl App {
                 let dark = self
                     .dock
                     .cfg
-                    .dock_is_dark(nooksill_platform::theme::is_dark());
+                    .widget_is_dark(nooksill_platform::theme::is_dark());
                 let gpu = self.gpu()?;
                 let lw =
                     ensure_launchpad(&gpu, &mut self.launchpad_slot, &self.paths, self.ppp, dark)?;
@@ -66,7 +103,7 @@ impl App {
     /// Every check (any open, hit inside, hide all) walks this one list. The
     /// group panel was missing once, and auto-hide collapsed the bar while the
     /// panel stayed afloat.
-    pub(super) fn panels(&self) -> [Option<(bool, HWND)>; 6] {
+    pub(super) fn panels(&self) -> [Option<(bool, HWND)>; 7] {
         [
             self.calendar_slot.as_ref().map(|w| (w.visible(), w.hwnd())),
             self.cc_slot.as_ref().map(|w| (w.visible(), w.hwnd())),
@@ -74,6 +111,7 @@ impl App {
             self.tool_slot.as_ref().map(|w| (w.visible(), w.hwnd())),
             self.group_slot.as_ref().map(|w| (w.visible(), w.hwnd())),
             self.note_slot.as_ref().map(|w| (w.visible(), w.hwnd())),
+            self.tray_slot.as_ref().map(|w| (w.visible(), w.hwnd())),
         ]
     }
 
@@ -118,6 +156,7 @@ impl App {
         self.tool_slot = None;
         self.group_slot = None;
         self.note_slot = None;
+        self.tray_slot = None;
     }
 
     /// Give the GPU device back after a quiet spell. CPU mode only: with GPU
@@ -211,6 +250,12 @@ impl App {
             }
         }
         if let Some(w) = self.note_slot.as_mut() {
+            if w.visible() {
+                w.hide();
+                any = true;
+            }
+        }
+        if let Some(w) = self.tray_slot.as_mut() {
             if w.visible() {
                 w.hide();
                 any = true;

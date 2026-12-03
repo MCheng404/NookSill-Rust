@@ -15,17 +15,19 @@ pub enum PanelKind {
     Tool,
     Notes,
     Group,
+    Tray,
     Editor,
 }
 
 impl PanelKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Calendar,
         Self::ControlCenter,
         Self::Resource,
         Self::Tool,
         Self::Notes,
         Self::Group,
+        Self::Tray,
         Self::Editor,
     ];
 
@@ -39,7 +41,8 @@ impl PanelKind {
             Self::Tool => 3,
             Self::Notes => 4,
             Self::Group => 5,
-            Self::Editor => 6,
+            Self::Tray => 6,
+            Self::Editor => 7,
         }
     }
 
@@ -53,6 +56,7 @@ impl PanelKind {
             Self::Tool => Some(3),
             Self::Notes => Some(4),
             Self::Group => Some(5),
+            Self::Tray => Some(6),
             Self::Editor => None,
         }
     }
@@ -66,6 +70,7 @@ impl PanelKind {
             Self::Resource => Some(WidgetKind::Resource),
             Self::Tool => Some(WidgetKind::Tool),
             Self::Notes | Self::Group | Self::Editor => None,
+            Self::Tray => Some(WidgetKind::Tray),
         }
     }
 
@@ -77,6 +82,7 @@ impl PanelKind {
             WidgetKind::CtrlCenter => Some(Self::ControlCenter),
             WidgetKind::Resource => Some(Self::Resource),
             WidgetKind::Tool => Some(Self::Tool),
+            WidgetKind::Tray => Some(Self::Tray),
             _ => None,
         }
     }
@@ -168,7 +174,7 @@ pub struct Descriptor {
     pub overridable: bool,
 }
 
-pub const REGISTRY: [Descriptor; 7] = [
+pub const REGISTRY: [Descriptor; 8] = [
     Descriptor {
         kind: PanelKind::Calendar,
         anchor_card: Some(WidgetKind::Clock),
@@ -206,6 +212,12 @@ pub const REGISTRY: [Descriptor; 7] = [
         overridable: true,
     },
     Descriptor {
+        kind: PanelKind::Tray,
+        anchor_card: Some(WidgetKind::Tray),
+        legacy: Placement::FollowWidget,
+        overridable: true,
+    },
+    Descriptor {
         kind: PanelKind::Editor,
         anchor_card: None,
         legacy: Placement::ScreenCenter,
@@ -219,8 +231,8 @@ pub fn spec(kind: PanelKind) -> &'static Descriptor {
     &REGISTRY[kind.index()]
 }
 
-/// Six panels times two bits; zero in a slot means inherit the global policy.
-pub const OVERRIDE_MAX: i32 = (1 << 12) - 1;
+/// Seven panels times two bits; zero in a slot means inherit the global policy.
+pub const OVERRIDE_MAX: i32 = (1 << 14) - 1;
 
 /// Per-panel override, or `None` when the slot inherits.
 #[must_use]
@@ -326,7 +338,10 @@ mod tests {
             PanelKind::from_widget(WidgetKind::Clock),
             Some(PanelKind::Calendar)
         );
-        assert_eq!(PanelKind::from_widget(WidgetKind::Tray), None);
+        assert_eq!(
+            PanelKind::from_widget(WidgetKind::Tray),
+            Some(PanelKind::Tray)
+        );
     }
 
     #[test]

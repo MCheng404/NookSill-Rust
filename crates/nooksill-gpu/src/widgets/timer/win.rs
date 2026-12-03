@@ -14,6 +14,10 @@ pub(super) unsafe extern "system" fn wndproc(
     const VK_RETURN: usize = 0x0D;
     const VK_BACK: usize = 0x08;
 
+    // Non-layered frost modes hit-test the whole rect; give clear pixels back.
+    if let Some(hit) = crate::present::hit::nchittest(hwnd, msg, lparam) {
+        return hit;
+    }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut ToolWindow;
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };

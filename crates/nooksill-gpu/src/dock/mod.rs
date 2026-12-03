@@ -15,6 +15,8 @@ use nooksill_core::layout::{self, Metrics, Rect as LRect, SlotKind};
 
 use egui::epaint::Direction;
 
+use input::gap::GapDrag;
+
 /// Per-frame coordinate transform.
 #[derive(Copy, Clone, Debug)]
 struct Proj {
@@ -125,6 +127,8 @@ pub struct DockItem {
     pub slide: f32,
     /// Whether the app is running; controls the running indicator dot.
     pub running: bool,
+    /// Number of top-level windows for this app; shows a badge when above one.
+    pub window_count: usize,
     /// Bounce start time; `None` while not bouncing.
     pub bounce_at: Option<Instant>,
     /// Slot left edge from the previous frame, the base for `slide`.
@@ -156,6 +160,7 @@ impl DockItem {
             cur: 0.0,
             slide: 0.0,
             running: item.running,
+            window_count: 0,
             bounce_at: None,
             prev_l: 0.0,
         }
@@ -228,13 +233,13 @@ impl WidgetStyle {
         }
     }
 
-    /// Secondary text colour, dimmer but still readable.
+    /// Secondary text, kept opaque so dates stay readable on frosted cards.
     #[must_use]
     fn ink_sub(dark: bool) -> Color32 {
         if dark {
-            Color32::from_rgba_unmultiplied(190, 220, 220, 228)
+            Color32::from_rgba_unmultiplied(228, 233, 242, 255)
         } else {
-            Color32::from_rgba_unmultiplied(58, 56, 68, 220)
+            Color32::from_rgba_unmultiplied(38, 39, 48, 255)
         }
     }
 
@@ -267,6 +272,8 @@ impl WidgetStyle {
 pub struct Dock {
     /// Pending widget-card click; cards are hit-tested separately.
     pub widget_click: Option<layout::WidgetKind>,
+    /// The overlay hook asked for a z-order re-check.
+    pub overlay_check: bool,
     /// Set by the global Launchpad hotkey, consumed by the main loop.
     pub open_launchpad: bool,
     /// Last system sample from the sampler thread.
@@ -304,6 +311,10 @@ pub struct Dock {
     press_path: Option<String>,
     /// Separator resize drag in progress; `None` when idle.
     sep: Option<SepDrag>,
+    /// Bar-to-widget gap drag in progress; `None` when idle.
+    gap: Option<GapDrag>,
+    /// The gap drag changed `WDockGap`; the main loop must persist.
+    gap_dirty: bool,
     /// Separator drag changed `IconSize`/`ZoomSize`; the main loop must persist.
     sep_dirty: bool,
     /// Display mode: always shown, auto-hide, or smart-hide when covered.
@@ -389,6 +400,7 @@ use self::chrome::{
 };
 mod input;
 mod items;
+mod label;
 mod overlay;
 mod paint;
 mod paint_cards;

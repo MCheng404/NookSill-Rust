@@ -639,3 +639,14 @@ async 运行时带来的调度开销与栈占用都不划算。
     释放只能发生在窗口确实隐藏之后 —— 可见窗口释放会露出一帧陈旧 DWM 内容。
     尺寸由 `FrameRenderer::size` 单独记录，释放期间 `resize` 只改记录不重建，
     所以菜单每次开合仍不会多分配一次。
+
+48. **文件夹视图设置只住 `Item.app_mode` 的高位**：`bit 8..9` 排序、
+    `bit 10` 升序、`bit 11..12` 显示方式，低字节继续给网址的 `--app`。
+    读写只经 `Item::folder_sort/folder_asc/folder_view` 与对应的 `set_*`，
+    不要在绘制或菜单里另算一套位偏移。`Item::to_line` 原样写 `app_mode`，
+    所以这一编码同时是对上游的 ini 契约（ADR-182）。
+
+49. **菜单材质只有“缩放”，没有第二个总开关**：`MenuBlur` 是全局 `Blur`
+    的百分比，`MenuOp` 只缩放菜单背景 alpha；磨砂开关仍只有 `BgMode`。
+    菜单的 `FrostSpec` 必须在 `frost_spec_scaled` 里一次算好，抓屏线程
+    启动后只改半径（`set_frost_spec`），不要为菜单另起一条抓屏路径。

@@ -111,4 +111,35 @@ fn numeric_defaults_match_upstream() {
     assert_eq!(c.get_i32(Key::UPD_CHANNEL), 0);
     assert_eq!(c.get_i32(Key::UPD_PROMPT), 1);
     assert_eq!(c.get_i32(Key::UPD_AUTO), 0);
+    // Hover labels: suffix stripping is on by default.
+    assert_eq!(c.get_i32(Key::LABEL_STRIP_EXT), 1);
+    assert_eq!(c.get_i32(Key::LABEL_FONT_SIZE), 12);
+    assert_eq!(c.get_i32(Key::LABEL_CORNER), 9);
+    assert_eq!(c.get_i32(Key::LABEL_PAD), 12);
+    assert_eq!(c.get_i32(Key::LABEL_MAX_WIDTH), 0);
+    assert_eq!(c.get_i32(Key::LABEL_OPACITY), 89);
+    // Preview: Windows thumbnails by default, after a short hover dwell.
+    assert_eq!(c.get_i32(Key::PREVIEW_MODE), 0);
+    assert_eq!(c.get_i32(Key::PREVIEW_DELAY), 400);
+    // Frost: the shipped capture path, at the cadence the constants used to
+    // hard-code. A default drift here would change behaviour silently.
+    assert_eq!(c.get_i32(Key::FROST_MODE), 0);
+    assert_eq!(c.get_i32(Key::FROST_CAPTURE_PCT), 25);
+    assert_eq!(c.get_i32(Key::FROST_ACTIVE_MS), 50);
+    assert_eq!(c.get_i32(Key::FROST_IDLE_MS), 100);
+    assert_eq!(c.get_i32(Key::FROST_IDLE_MAX_MS), 800);
+    assert_eq!(c.get_i32(Key::FROST_PROBE_MS), 25);
+    assert_eq!(c.get_i32(Key::FROST_MIN_GAP_MS), 40);
+    assert_eq!(c.get_i32(Key::FROST_FORCE_MS), 300);
+    // Packed like every other colour key, so the picker and the widget agree.
+    let rgb = crate::color::argb;
+    let pack = crate::color::to_colorref;
+    assert_eq!(
+        c.get_i32(Key::UI_DANGER) as u32,
+        pack(rgb(255, 230, 74, 70))
+    );
+    assert_eq!(
+        c.get_i32(Key::UI_SUCCESS) as u32,
+        pack(rgb(255, 80, 200, 120))
+    );
 }

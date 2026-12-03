@@ -152,6 +152,58 @@ impl Dock {
         })
     }
 
+    /// Rounded rects the frosted material covers, in window physical pixels.
+    ///
+    /// Mirrors what `paint` fills: the bar capsule, then either the merged
+    /// widget capsule or one rect per card. The system-backdrop mode clips DWM's
+    /// material to these, so anything unlisted stays transparent instead of
+    /// turning into a frosted slab. The reflection is deliberately absent: in
+    /// the capture modes it sits over the raw desktop too.
+    pub fn material_clip(&self, out: &mut Vec<crate::present::Clip>) {
+        out.clear();
+        let m = &self.metrics;
+        let (ox, oy) = self.hide_offset();
+        let bar_r = self.pxf(self.cfg.radius).min(m.bar_h / 2.0);
+        let v = self.cfg.get_i32(Key::WIDGET_RADIUS);
+        let card_r = if v <= 0 {
+            bar_r
+        } else {
+            self.pxf(v).min(m.bar_h / 2.0)
+        };
+        let push = |u: f32, w: f32, r: f32, out: &mut Vec<crate::present::Clip>| {
+            let (x, y, ww, hh) =
+                layout::map_rect(self.cfg.edge, u, self.geom.bar_top, w, m.bar_h, m.lh as f32);
+            out.push(crate::present::Clip {
+                x: x + ox,
+                y: y + oy,
+                w: ww,
+                h: hh,
+                radius: r,
+            });
+        };
+        push(self.geom.bar_l, self.geom.bar_w, bar_r, out);
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        for i in 0..m.widgets.len {
+            let (Some(left), Some((_, w))) = (
+                m.widgets
+                    .left_of(i, self.geom.bar_l, self.geom.bar_w, m.gap),
+                m.widgets.items.get(i).copied().flatten(),
+            ) else {
+                continue;
+            };
+            if self.widgets_merged() {
+                lo = lo.min(left);
+                hi = hi.max(left + w as f32);
+            } else {
+                push(left, w as f32, card_r, out);
+            }
+        }
+        if hi > lo {
+            push(lo, hi - lo, card_r, out);
+        }
+    }
+
     /// Drop every loaded icon.
     ///
     /// `replace_items` keeps icons by path, so a changed icon source would never

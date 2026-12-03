@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod widgets;
+
 impl Dock {
     /// Insert index for an external drop in logical dock axes.
     ///
@@ -167,8 +169,11 @@ impl Dock {
         self.paint_resource_card(painter, p, dark);
         self.paint_tool_card(painter, p, dark);
         self.paint_tray_card(painter, p, dark);
+        self.paint_desk_card(painter, p, dark);
+        self.paint_ime_card(painter, p, dark);
         self.paint_separators(painter, p, dark);
         self.paint_icons(painter, p, dark);
+        self.paint_gap_handle(painter, p, dark);
         self.paint_insert_mark(painter, p, dark);
         // The drag ghost must come after all slot content, or icons cover it.
         self.paint_drag_ghost(painter, p, dark);
@@ -296,73 +301,6 @@ impl Dock {
         self.cfg.get_i32(Key::W_MERGE) != 0 && self.metrics.widgets.len > 0
     }
 
-    /// Shared capsule for the widget strip.
-    ///
-    /// Spans the first to the last member; the gaps stay inside the capsule.
-    pub(super) fn paint_widget_capsule(&self, painter: &egui::Painter, p: Proj, dark: bool) {
-        if !self.widgets_merged() {
-            return;
-        }
-        let m = &self.metrics;
-        let mut lo = f32::MAX;
-        let mut hi = f32::MIN;
-        for i in 0..m.widgets.len {
-            let Some(left) = m
-                .widgets
-                .left_of(i, self.geom.bar_l, self.geom.bar_w, m.gap)
-            else {
-                continue;
-            };
-            let Some((_, w)) = m.widgets.items.get(i).copied().flatten() else {
-                continue;
-            };
-            lo = lo.min(left);
-            hi = hi.max(left + w as f32);
-        }
-        if hi <= lo {
-            return;
-        }
-        let c = self.map(lo, self.geom.bar_top, hi - lo, m.bar_h, p);
-        self.paint_bar(
-            painter,
-            c,
-            self.card_radius(p),
-            dark,
-            self.widget_opacity(),
-            p,
-        );
-    }
-
-    /// Card background. Does nothing in merged mode; the capsule covers it.
-    pub(super) fn paint_card_bg(&self, painter: &egui::Painter, c: EguiRect, dark: bool, p: Proj) {
-        if self.widgets_merged() {
-            return;
-        }
-        self.paint_bar(
-            painter,
-            c,
-            self.card_radius(p),
-            dark,
-            self.widget_opacity(),
-            p,
-        );
-    }
-
-    /// Card background opacity override; `None` follows the bar.
-    pub(super) fn widget_opacity(&self) -> Option<f32> {
-        let v = self.cfg.get_i32(Key::WIDGET_OPACITY);
-        (v > 0).then(|| v as f32 / 100.0)
-    }
-
-    /// Card radius; `0` follows the bar. Capped at half the bar height.
-    pub(super) fn card_radius(&self, p: Proj) -> f32 {
-        let v = self.cfg.get_i32(Key::WIDGET_RADIUS);
-        if v <= 0 {
-            return self.bar_radius(p);
-        }
-        self.pxf(v).min(self.metrics.bar_h / 2.0) * p.k
-    }
-
     /// System tray card: a chevron that opens the Windows notification area.
     pub(super) fn paint_tray_card(&self, painter: &egui::Painter, p: Proj, dark: bool) {
         let m = &self.metrics;
@@ -388,7 +326,7 @@ impl Dock {
 
         let s = (c.width().min(c.height()) * WidgetStyle::ICON_TRAY).max(3.0);
         let center = c.center();
-        let color = WidgetStyle::ink(dark);
+        let color = self.widget_ink(dark);
         let stroke = Stroke::new((s * 0.15).max(1.2), color);
         painter.line_segment(
             [
@@ -404,6 +342,76 @@ impl Dock {
             ],
             stroke,
         );
+    }
+
+    /// Return-to-desktop card: a monitor glyph.
+    pub(super) fn paint_desk_card(&self, painter: &egui::Painter, p: Proj, dark: bool) {
+        let Some(c) = self.widget_card_rect(layout::WidgetKind::Desk, p) else {
+            return;
+        };
+        self.paint_card_bg(painter, c, dark, p);
+        let s = (c.width().min(c.height()) * 0.52).max(4.0);
+        let center = c.center();
+        let color = self.widget_ink(dark);
+        let stroke = Stroke::new((s * 0.10).max(1.1), color);
+        let screen = EguiRect::from_center_size(center, egui::vec2(s * 1.3, s * 0.92));
+        painter.rect_stroke(
+            screen,
+            CornerRadius::same((s * 0.14) as u8),
+            stroke,
+            StrokeKind::Inside,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(center.x - s * 0.30, center.y + s * 0.90),
+                Pos2::new(center.x + s * 0.30, center.y + s * 0.90),
+            ],
+            stroke,
+        );
+    }
+
+    /// Input method card: a keyboard glyph.
+    pub(super) fn paint_ime_card(&self, painter: &egui::Painter, p: Proj, dark: bool) {
+        let Some(c) = self.widget_card_rect(layout::WidgetKind::Ime, p) else {
+            return;
+        };
+        self.paint_card_bg(painter, c, dark, p);
+        let s = (c.width().min(c.height()) * 0.54).max(4.0);
+        let center = c.center();
+        let color = self.widget_ink(dark);
+        let stroke = Stroke::new((s * 0.09).max(1.0), color);
+        let body = EguiRect::from_center_size(center, egui::vec2(s * 1.5, s * 1.0));
+        painter.rect_stroke(
+            body,
+            CornerRadius::same((s * 0.16) as u8),
+            stroke,
+            StrokeKind::Inside,
+        );
+        for row in 0..2 {
+            let y = center.y - s * 0.18 + row as f32 * s * 0.30;
+            for k in 0..4 {
+                let x = center.x - s * 0.54 + k as f32 * s * 0.36;
+                painter.circle_filled(Pos2::new(x, y), (s * 0.055).max(0.8), color);
+            }
+        }
+        painter.line_segment(
+            [
+                Pos2::new(center.x - s * 0.38, center.y + s * 0.32),
+                Pos2::new(center.x + s * 0.38, center.y + s * 0.32),
+            ],
+            stroke,
+        );
+    }
+
+    /// Card rect of one widget, in canvas coordinates.
+    fn widget_card_rect(&self, kind: layout::WidgetKind, p: Proj) -> Option<EguiRect> {
+        let m = &self.metrics;
+        let idx = m.widgets.iter().position(|(k, _)| k == kind)?;
+        let left = m
+            .widgets
+            .left_of(idx, self.geom.bar_l, self.geom.bar_w, m.gap)?;
+        let width = m.widgets.width_of(kind)?;
+        (width > 0).then(|| self.map(left, self.geom.bar_top, width as f32, m.bar_h, p))
     }
 
     /// Control center card: a sliders glyph; clicking opens the system panel.
@@ -431,7 +439,7 @@ impl Dock {
         }
         let c = self.map(left, self.geom.bar_top, width as f32, m.bar_h, p);
         self.paint_card_bg(painter, c, dark, p);
-        let color = WidgetStyle::ink(dark);
+        let color = self.widget_ink(dark);
         // Smaller than the clock dial; the sliders already have padding.
         let s = c.width().min(c.height()) * WidgetStyle::ICON_CTRL;
         let icon = EguiRect::from_center_size(c.center(), egui::vec2(s, s));
@@ -463,7 +471,7 @@ impl Dock {
         // Clock face plus hour and minute hands, sized from the short side.
         let size = (c.width().min(c.height()) * WidgetStyle::ICON_TOOL).max(4.0);
         let center = c.center();
-        let color = WidgetStyle::ink(dark);
+        let color = self.widget_ink(dark);
         let stroke = Stroke::new((size * 0.09).max(1.0), color);
         painter.circle_stroke(center, size / 2.0, stroke);
         painter.line_segment(
@@ -513,7 +521,7 @@ impl Dock {
         } else {
             format!("CPU {}%", self.sysinfo.cpu_percent)
         };
-        let color = WidgetStyle::ink(dark);
+        let color = self.widget_ink(dark);
         // Shrink to fit; a negative width would panic epaint's glyph atlas.
         let avail = c.width() - WidgetStyle::PAD_X * 2.0;
         if avail <= WidgetStyle::MIN_TEXT_WIDTH {

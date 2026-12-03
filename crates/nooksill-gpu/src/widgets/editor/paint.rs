@@ -161,16 +161,17 @@ pub(super) fn paint_multiline(
     dark: bool,
 ) {
     let focused = ui.ctx().memory(|m| m.has_focus(id));
+    let neutral = PanelStyle::current(dark, false);
     let (field, focus_bg, border) = if dark {
         (
             Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-            Color32::from_rgb(38, 39, 47),
+            neutral.field_focus(),
             Color32::from_rgba_unmultiplied(255, 255, 255, 34),
         )
     } else {
         (
             Color32::from_rgba_unmultiplied(23, 26, 35, 14),
-            Color32::WHITE,
+            neutral.field_focus(),
             Color32::from_rgba_unmultiplied(0, 0, 0, 26),
         )
     };
@@ -213,12 +214,17 @@ pub(super) fn button(
     // Two buttons per dialog, so `primary` is a stable, language-free salt.
     let id = Id::unique(("edit-btn", primary));
     let resp = ui.interact(rect, id, Sense::click());
-    let accent = ui.visuals().selection.bg_fill;
+    let accent = crate::widgets::style::accent().unwrap_or(ui.visuals().selection.bg_fill);
+    let dark = ui.visuals().dark_mode;
     let (bg, fg) = if primary {
-        (accent, Color32::WHITE)
+        // This dialog holds no frost slice of its own, so the mix only applies
+        // where DWM supplies the blur; elsewhere it stays solid accent.
+        let style = PanelStyle::current(dark, false);
+        style.paint_glass_accent(ui.painter(), rect, 9.0, None, accent);
+        (Color32::TRANSPARENT, Color32::WHITE)
     } else {
         (
-            if ui.visuals().dark_mode {
+            if dark {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 18)
             } else {
                 Color32::from_rgba_unmultiplied(23, 26, 35, 14)

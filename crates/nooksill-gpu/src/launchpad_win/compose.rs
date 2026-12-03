@@ -149,20 +149,31 @@ impl LaunchpadWindow {
         let mut icons_rects: HitList = Vec::new();
         let apps = lp.apps().to_vec();
         let rename_buf = self.rename_buf.clone();
+        // Clamped here so the painter can slice the buffer without a check.
+        let rename_cur = super::input::boundary_at(&rename_buf, self.rename_cur);
         // An out of range selection counts as none: paging and searching
         // change the cell count.
         let sel = self.sel.filter(|k| *k < self.page_len());
         let menu_items = self.menu_items();
+        let menu_danger = self.menu_danger();
+        // A submenu can replace the item list with a different length; keep
+        // the highlight inside it instead of carrying a stale index.
+        let menu_sel = self
+            .menu
+            .map(|_| self.menu_sel.filter(|i| *i < menu_items.len()).unwrap_or(0));
         let ov = Overlay {
             menu_items: &menu_items,
+            menu_sel,
+            menu_danger,
             menu_at: self.menu_at,
             sel,
             cat: self.cat,
             renaming: self.renaming,
             rename_buf: &rename_buf,
+            rename_cur,
         };
 
-        let frost = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         let raw = self.input.take(self.renderer.size(), self.ppp);
         self.renderer.render(gpu, raw, hwnd, pos, |ui| {
             let ctx = ui.ctx().clone();
@@ -198,7 +209,7 @@ impl LaunchpadWindow {
                 cur,
                 &icons,
                 ov,
-                frost,
+                backdrop,
             );
             hits = out.0;
             icons_rects = out.1;

@@ -250,6 +250,17 @@ impl NoteWindow {
                 || self.renderer.frost_pending())
     }
 
+    /// Follows `WidgetTheme`, which can change while the panel is alive.
+    /// Returns whether the theme actually flipped.
+    pub fn set_dark(&mut self, dark: bool) -> bool {
+        if self.dark == dark {
+            return false;
+        }
+        self.dark = dark;
+        self.next_repaint = Some(Instant::now());
+        true
+    }
+
     /// Paints one frame.
     pub fn render(&mut self, gpu: &Gpu) -> Result<(), GpuError> {
         self.next_repaint = None;
@@ -260,11 +271,11 @@ impl NoteWindow {
         let page = self.page;
         let hover = self.hover;
         let pages = self.pages();
-        let frosted = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         let raw = self.input.take(self.renderer.size(), self.ppp);
         let mut action = None;
         self.renderer.render(gpu, raw, hwnd, pos, |ui| {
-            action = paint::paint(ui, dark, frosted, &notes, page, pages, hover);
+            action = paint::paint(ui, dark, backdrop, &notes, page, pages, hover);
         })?;
         match action {
             // Paging only changes the panel's own state and does not use the
@@ -335,6 +346,10 @@ impl NoteWindow {
     }
 }
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Non-layered frost modes hit-test the whole rect; give clear pixels back.
+    if let Some(hit) = crate::present::hit::nchittest(hwnd, msg, lparam) {
+        return hit;
+    }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut NoteWindow;
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };

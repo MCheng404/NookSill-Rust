@@ -41,6 +41,13 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 nooksill_core::i18n::t("Plate corner radius"),
                 " %",
             );
+            ui.label(
+                RichText::new(nooksill_core::i18n::t(
+                    "0% is square, 22% is the default rounded square, 50% is a circle.",
+                ))
+                .small()
+                .weak(),
+            );
         },
     );
 
@@ -63,13 +70,6 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 Key::SEP_GAP,
                 nooksill_core::i18n::t("Separator gap"),
                 " px",
-            );
-            ui.label(
-                RichText::new(nooksill_core::i18n::t(
-                    "0% is square, 22% is the default rounded square, 50% is a circle.",
-                ))
-                .small()
-                .weak(),
             );
         },
     );
@@ -100,6 +100,64 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 Key::Labels,
                 nooksill_core::i18n::t("Show name label on hover"),
                 "",
+            );
+        },
+    );
+
+    card(
+        ctx,
+        ui,
+        nooksill_core::i18n::t("Name label"),
+        "",
+        |ctx, ui| {
+            toggle(
+                ctx,
+                ui,
+                Key::LABEL_STRIP_EXT,
+                nooksill_core::i18n::t("Hide file extension"),
+                nooksill_core::i18n::t("Hides suffixes such as .exe in the hover label."),
+            );
+            slider(
+                ctx,
+                ui,
+                Key::LABEL_FONT_SIZE,
+                nooksill_core::i18n::t("Font size"),
+                " pt",
+            );
+            slider(
+                ctx,
+                ui,
+                Key::LABEL_PAD,
+                nooksill_core::i18n::t("Label padding"),
+                " pt",
+            );
+            slider(
+                ctx,
+                ui,
+                Key::LABEL_CORNER,
+                nooksill_core::i18n::t("Label corner radius"),
+                " pt",
+            );
+            slider(
+                ctx,
+                ui,
+                Key::LABEL_MAX_WIDTH,
+                nooksill_core::i18n::t("Max name width"),
+                " pt",
+            );
+            slider(
+                ctx,
+                ui,
+                Key::LABEL_OPACITY,
+                nooksill_core::i18n::t("Label background opacity"),
+                " %",
+            );
+            ui.label(
+                RichText::new(nooksill_core::i18n::t(
+                    "Width 0 keeps the full name; a positive value shortens long names with an ellipsis.",
+                ))
+                .small()
+                .weak(),
             );
         },
     );

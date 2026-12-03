@@ -18,7 +18,7 @@ impl CcWindow {
         let hover = self.hover;
         let icon_accent = self.icon_accent;
         let battery = Battery::read();
-        let frosted = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         let raw = self.input.take(self.renderer.size(), self.ppp);
         let mut hits = Vec::new();
         let mut slider = EguiRect::NOTHING;
@@ -27,7 +27,7 @@ impl CcWindow {
             let (h, s, bs) = draw_panel(
                 ui,
                 dark,
-                frosted,
+                backdrop,
                 &tiles,
                 volume,
                 mute,

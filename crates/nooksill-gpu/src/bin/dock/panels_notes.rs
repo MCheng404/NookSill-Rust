@@ -16,7 +16,7 @@ impl App {
         let dark = self
             .dock
             .cfg
-            .dock_is_dark(nooksill_platform::theme::is_dark());
+            .widget_is_dark(nooksill_platform::theme::is_dark());
         if self.note_slot.is_none() {
             let gpu = match self.gpu() {
                 Ok(g) => g,
@@ -150,34 +150,145 @@ impl App {
         self.dirty_at.get_or_insert_with(Instant::now);
     }
 
-    /// Open a group: pop up its contents.
-    pub(super) fn open_group(&mut self, index: usize) {
-        let Some(item) = self.raw.get(index) else {
-            return;
-        };
-        if item.kind != ItemKind::Group {
-            return;
+    /// Hover-open: resting on a folder for ~0.2 s opens its popup.
+    ///
+    /// A panel that is already open suppresses the timer, and a short cooldown
+    /// after closing keeps the cursor over the icon from reopening it at once.
+    pub(super) fn step_folder_hover(&mut self) -> bool {
+        if self.dock.cfg.get_i32(Key::FOLDER_HOVER) == 0
+            || self.dock.press_active()
+            || self.preview_item.is_some()
+            || self.group_slot.as_ref().is_some_and(|w| w.visible())
+        {
+            self.folder_hover = None;
+            return false;
         }
-        let kids: Vec<GroupKid> = item
-            .kids
-            .iter()
-            .map(|k| GroupKid {
-                name: if k.name.is_empty() {
-                    k.path.clone()
-                } else {
-                    k.name.clone()
-                },
-                path: k.path.clone(),
-                kind: k.kind,
-                running: k.running,
-            })
-            .collect();
-        let name = if item.name.is_empty() {
-            nooksill_core::i18n::t("Group").to_owned()
-        } else {
-            item.name.clone()
+        let now = self.now_ms();
+        let Some(hot) = self.dock.hot else {
+            self.folder_hover = None;
+            return false;
         };
-        // Anchor: the group icon on screen; the panel pops up above it.
+        if !self
+            .raw
+            .get(hot)
+            .is_some_and(|it| it.kind == ItemKind::Folder)
+        {
+            self.folder_hover = None;
+            return false;
+        }
+        if now < self.folder_cooldown_ms {
+            return false;
+        }
+        match self.folder_hover {
+            Some((i, t)) if i == hot => {
+                if now.saturating_sub(t) >= 200 {
+                    self.folder_hover = None;
+                    self.folder_cooldown_ms = now + 500;
+                    self.hide_panels();
+                    self.open_group(hot);
+                    return true;
+                }
+            }
+            _ => self.folder_hover = Some((hot, now)),
+        }
+        // Keep the loop awake until the 200 ms elapse.
+        true
+    }
+
+    /// Open a group or a folder: pop up its contents.
+    ///
+    /// A folder lists its contents on demand (cap 128), sorted by the item's
+    /// own `appmode` bits; the last row opens the folder in Explorer, like
+    /// upstream v2.9.0.
+    pub(super) fn open_group(&mut self, index: usize) {
+        use nooksill_core::item::FolderView;
+        let Some(item) = self.raw.get(index).cloned() else {
+            return;
+        };
+        let (name, mut kids, open_folder, fan) = match item.kind {
+            ItemKind::Group => {
+                let kids: Vec<GroupKid> = item
+                    .kids
+                    .iter()
+                    .map(|k| GroupKid {
+                        name: if k.name.is_empty() {
+                            k.path.clone()
+                        } else {
+                            k.name.clone()
+                        },
+                        path: k.path.clone(),
+                        kind: k.kind,
+                        running: k.running,
+                        role: nooksill_gpu::group_win::KidRole::Normal,
+                    })
+                    .collect();
+                let name = if item.name.is_empty() {
+                    nooksill_core::i18n::t("Group").to_owned()
+                } else {
+                    item.name.clone()
+                };
+                (name, kids, None, FanSpec::from_config(&self.dock.cfg))
+            }
+            ItemKind::Folder => {
+                let entries = nooksill_platform::folder::list(
+                    &item.path,
+                    item.folder_sort(),
+                    item.folder_asc(),
+                );
+                if entries.is_empty() {
+                    // Empty folder (or no permission): Explorer is the honest
+                    // result rather than an empty panel.
+                    nooksill_platform::sysact::open_uri(&item.path);
+                    return;
+                }
+                let mut kids: Vec<GroupKid> = entries
+                    .into_iter()
+                    .map(|e| GroupKid {
+                        kind: if e.is_dir {
+                            ItemKind::Folder
+                        } else {
+                            ItemKind::File
+                        },
+                        name: e.name,
+                        path: e.path,
+                        running: false,
+                        role: nooksill_gpu::group_win::KidRole::Normal,
+                    })
+                    .collect();
+                kids.push(GroupKid {
+                    name: nooksill_core::i18n::t("Open in Explorer").to_owned(),
+                    path: item.path.clone(),
+                    kind: ItemKind::Folder,
+                    running: false,
+                    role: nooksill_gpu::group_win::KidRole::OpenFolder,
+                });
+                let mut fan = FanSpec::from_config(&self.dock.cfg);
+                match item.folder_view() {
+                    FolderView::Grid => fan.fan = false,
+                    FolderView::Arc => fan.fan = true,
+                    FolderView::Auto => {
+                        if self.dock.cfg.get_i32(Key::FOLDER_GRID) != 0 {
+                            fan.fan = false;
+                        }
+                    }
+                }
+                let name = if item.name.is_empty() {
+                    item.path.clone()
+                } else {
+                    item.name.clone()
+                };
+                (name, kids, Some(item.path.clone()), fan)
+            }
+            _ => return,
+        };
+        // The fan shows at most ten files plus the arrow button.
+        if fan.fan && kids.len() > 11 {
+            let arrow = kids.pop();
+            kids.truncate(10);
+            if let Some(arrow) = arrow {
+                kids.push(arrow);
+            }
+        }
         let anchor = self
             .dock
             .slot_screen_rect(index, self.pos.0, self.pos.1)
@@ -185,7 +296,7 @@ impl App {
         let dark = self
             .dock
             .cfg
-            .dock_is_dark(nooksill_platform::theme::is_dark());
+            .widget_is_dark(nooksill_platform::theme::is_dark());
         let gpu = match self.gpu() {
             Ok(g) => g,
             Err(e) => {
@@ -203,8 +314,15 @@ impl App {
             }
         }
         if let Some(w) = self.group_slot.as_mut() {
-            let fan = FanSpec::from_config(&self.dock.cfg);
-            if let Err(e) = w.open(&gpu, &name, kids, anchor, fan, self.dock.cfg.edge) {
+            if let Err(e) = w.open(
+                &gpu,
+                &name,
+                kids,
+                anchor,
+                fan,
+                self.dock.cfg.edge,
+                open_folder,
+            ) {
                 eprintln!("分组面板打开失败：{e}");
                 return;
             }
@@ -228,13 +346,42 @@ impl App {
         match action {
             GroupAction::None => {}
             GroupAction::Launch(k) => {
-                // The panel shows child `k` of the group at `group_index`.
-                let kid = self
-                    .group_index
-                    .and_then(|gi| self.raw.get(gi))
-                    .and_then(|g| g.kids.get(k))
-                    .cloned();
-                if let Some(kid) = kid {
+                // The panel shows child `k` of the group or folder at `group_index`.
+                let owner = self.group_index.and_then(|gi| self.raw.get(gi)).cloned();
+                let Some(owner) = owner else {
+                    return Ok(need_frame);
+                };
+                if owner.kind == ItemKind::Folder {
+                    // Folder rows are plain filesystem entries; there is no
+                    // persisted child to launch.
+                    let path = self
+                        .group_slot
+                        .as_ref()
+                        .and_then(|w| w.kid_path(k))
+                        .unwrap_or_default();
+                    if !path.is_empty() {
+                        let is_dir = std::path::Path::new(&path).is_dir();
+                        let item = nooksill_core::item::Item::new(
+                            if is_dir {
+                                ItemKind::Folder
+                            } else {
+                                ItemKind::File
+                            },
+                            std::path::Path::new(&path)
+                                .file_name()
+                                .map_or(path.clone(), |n| n.to_string_lossy().into_owned()),
+                            path,
+                        );
+                        let toggle = self.dock.cfg.get_i32(Key::CLICK_TOGGLE) != 0;
+                        self.opener.submit(OpenJob {
+                            item: Box::new(item),
+                            force: false,
+                            toggle,
+                            browser: self.dock.cfg.get_i32(Key::BROWSER),
+                        });
+                        self.last_launch_ms = Some(self.now_ms());
+                    }
+                } else if let Some(kid) = owner.kids.get(k).cloned() {
                     let toggle = self.dock.cfg.get_i32(Key::CLICK_TOGGLE) != 0;
                     self.opener.submit(OpenJob {
                         item: Box::new(kid),
@@ -245,7 +392,21 @@ impl App {
                     self.last_launch_ms = Some(self.now_ms());
                 }
             }
+            GroupAction::OpenFolder => {
+                if let Some(gi) = self.group_index {
+                    if let Some(item) = self.raw.get(gi) {
+                        nooksill_platform::sysact::open_uri(&item.path);
+                    }
+                }
+            }
             GroupAction::Remove(k) => {
+                if self
+                    .group_index
+                    .and_then(|gi| self.raw.get(gi))
+                    .is_some_and(|it| it.kind == ItemKind::Folder)
+                {
+                    return Ok(need_frame);
+                }
                 if let Some(gi) = self.group_index {
                     match group::extract_kid(&mut self.raw, gi, k) {
                         Ok(_) => {
@@ -262,6 +423,17 @@ impl App {
                 }
             }
             GroupAction::Dissolve => {
+                if self
+                    .group_index
+                    .and_then(|gi| self.raw.get(gi))
+                    .is_some_and(|it| it.kind == ItemKind::Folder)
+                {
+                    if let Some(w) = self.group_slot.as_mut() {
+                        w.hide();
+                    }
+                    self.group_index = None;
+                    return Ok(need_frame);
+                }
                 if let Some(gi) = self.group_index {
                     match group::dissolve_item(&mut self.raw, gi) {
                         Ok(_) => {
@@ -280,6 +452,13 @@ impl App {
                 self.group_index = None;
             }
             GroupAction::Move(k, delta) => {
+                if self
+                    .group_index
+                    .and_then(|gi| self.raw.get(gi))
+                    .is_some_and(|it| it.kind == ItemKind::Folder)
+                {
+                    return Ok(need_frame);
+                }
                 if let Some(gi) = self.group_index {
                     // Order changed; reopen to show the new arrangement.
                     if self.move_kid(gi, k, delta) {

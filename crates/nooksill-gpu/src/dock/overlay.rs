@@ -70,17 +70,13 @@ impl Dock {
             size,
         );
         let a = (alpha * 236.0) as u8;
-        let (bg, ink) = if dark {
-            (
-                Color32::from_rgba_unmultiplied(32, 33, 39, a),
-                Color32::from_rgba_unmultiplied(240, 240, 245, a),
-            )
-        } else {
-            (
-                Color32::from_rgba_unmultiplied(28, 28, 32, a),
-                Color32::from_rgba_unmultiplied(250, 250, 252, a),
-            )
-        };
+        // The bubble inverts the panel: ink on a dark sheet in dark mode,
+        // near-white on a dark sheet in light mode. Component tokens only.
+        let t = nooksill_core::theme::tokens(dark);
+        let ink_rgb = if dark { t.ink } else { [250, 250, 252] };
+        let bg_rgb = if dark { [32, 33, 39] } else { [28, 28, 32] };
+        let bg = Color32::from_rgba_unmultiplied(bg_rgb[0], bg_rgb[1], bg_rgb[2], a);
+        let ink = Color32::from_rgba_unmultiplied(ink_rgb[0], ink_rgb[1], ink_rgb[2], a);
         painter.rect_filled(rect, CornerRadius::same(9), bg);
         painter.galley(
             egui::Align2::CENTER_CENTER

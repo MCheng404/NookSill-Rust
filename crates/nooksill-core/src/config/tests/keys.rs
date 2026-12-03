@@ -198,6 +198,46 @@ fn numeric_constants_match_table_rows() {
         (Key::UPD_MIRROR, "UpdMirror"),
         (Key::NET_PROXY, "NetProxy"),
         (Key::GPU_ACCEL, "GpuAccel"),
+        (Key::RIM_STYLE, "RimStyle"),
+        (Key::RIM_WIDTH, "RimWidth"),
+        (Key::RIM_BEND, "RimBend"),
+        (Key::RIM_DARK, "RimDark"),
+        (Key::LABEL_STRIP_EXT, "LabelStripExt"),
+        (Key::LABEL_FONT_SIZE, "LabelFontSize"),
+        (Key::LABEL_CORNER, "LabelCorner"),
+        (Key::LABEL_PAD, "LabelPad"),
+        (Key::LABEL_MAX_WIDTH, "LabelMaxWidth"),
+        (Key::LABEL_OPACITY, "LabelOpacity"),
+        (Key::PREVIEW_MODE, "PreviewMode"),
+        (Key::PREVIEW_DELAY, "PreviewDelay"),
+        (Key::FROST_MODE, "FrostMode"),
+        (Key::FROST_CAPTURE_PCT, "FrostCapturePct"),
+        (Key::FROST_ACTIVE_MS, "FrostActiveMs"),
+        (Key::FROST_IDLE_MS, "FrostIdleMs"),
+        (Key::FROST_IDLE_MAX_MS, "FrostIdleMaxMs"),
+        (Key::FROST_PROBE_MS, "FrostProbeMs"),
+        (Key::FROST_MIN_GAP_MS, "FrostMinGapMs"),
+        (Key::FROST_FORCE_MS, "FrostForceMs"),
+        (Key::UI_DANGER, "UiDanger"),
+        (Key::UI_SUCCESS, "UiSuccess"),
+        (Key::WIDGET_THEME, "WidgetTheme"),
+        (Key::TRAY_APPS_LAYOUT, "TrayAppsLayout"),
+        (Key::TRAY_LIST_ROWS, "TrayListRows"),
+        (Key::TRAY_LIST_OVERFLOW, "TrayListOverflow"),
+        (Key::FOLDER_GRID, "FolderGrid"),
+        (Key::FOLDER_HOVER, "FolderHover"),
+        (Key::GRID_OP, "GridOp"),
+        (Key::GRID_RAD, "GridRad"),
+        (Key::GRID_BLUR, "GridBlur"),
+        (Key::W_FILL_D, "WFillD"),
+        (Key::W_FILL_L, "WFillL"),
+        (Key::W_OP_ON, "WOpOn"),
+        (Key::W_OP, "WOp"),
+        (Key::W_DOCK_GAP, "WDockGap"),
+        (Key::DESK_W, "DeskW"),
+        (Key::IME_W, "ImeW"),
+        (Key::MENU_OP, "MenuOp"),
+        (Key::MENU_BLUR, "MenuBlur"),
     ];
     for &(key, name) in pairs {
         assert_eq!(key.name(), name, "常量与表行错位");
@@ -449,4 +489,17 @@ fn numeric_keys_land_in_sensible_sections() {
     assert_eq!(by_name("MenuTheme").section(), "menu");
     assert_eq!(by_name("Browser").section(), "advanced");
     assert_eq!(by_name("BorderColor").section(), "appearance");
+}
+
+#[test]
+fn tray_apps_layout_defaults_to_list() {
+    assert_eq!(TrayAppsLayout::default(), TrayAppsLayout::List);
+    assert_eq!(TrayAppsLayout::from_code(0), TrayAppsLayout::List);
+    assert_eq!(TrayAppsLayout::from_code(1), TrayAppsLayout::Grid);
+    assert_eq!(TrayAppsLayout::from_code(9), TrayAppsLayout::List);
+    assert_eq!(Key::TRAY_APPS_LAYOUT.name(), "TrayAppsLayout");
+    assert_eq!(TrayListOverflow::default(), TrayListOverflow::Scroll);
+    assert_eq!(TrayListOverflow::from_code(1), TrayListOverflow::Columns);
+    assert_eq!(TrayListOverflow::from_code(9), TrayListOverflow::Scroll);
+    assert_eq!(Key::TRAY_LIST_OVERFLOW.name(), "TrayListOverflow");
 }

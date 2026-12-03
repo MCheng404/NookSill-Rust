@@ -50,6 +50,10 @@ pub(super) unsafe extern "system" fn wndproc(
     const VK_RETURN: usize = 0x0D;
     const VK_ESCAPE: usize = 0x1B;
 
+    // Non-layered frost modes hit-test the whole rect; give clear pixels back.
+    if let Some(hit) = crate::present::hit::nchittest(hwnd, msg, lparam) {
+        return hit;
+    }
     let ptr = state_ptr(hwnd);
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -125,6 +129,14 @@ pub(super) unsafe extern "system" fn wndproc(
             // the field accepts typing but cannot delete.
             let mods = current_modifiers();
             win.input.set_modifiers(mods);
+            // Clipboard shortcuts. `WM_CHAR` drops control characters, so
+            // Ctrl+C / X / V never arrive as text; paste has to read the
+            // clipboard here because the key message carries none.
+            if down {
+                if let Some(action) = crate::input::clipboard_action(wparam.0 as u32, mods) {
+                    win.input.clipboard(action);
+                }
+            }
             let is_return = wparam.0 == VK_RETURN;
             if down {
                 match wparam.0 {

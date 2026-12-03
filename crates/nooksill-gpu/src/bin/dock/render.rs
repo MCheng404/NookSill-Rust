@@ -71,6 +71,9 @@ impl App {
     fn render_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         // Panel style and placement are process-wide; popup constructors take no Config.
         nooksill_gpu::panel_style::sync_prefs(&self.dock.cfg);
+        // Panels read the accent from a published static, not from egui visuals:
+        // `apply_visuals` only runs in the settings window.
+        nooksill_gpu::panel_style::sync_accent(&self.dock.cfg, self.dock.look_epoch);
         // The dock theme, not the settings theme: `UiTheme` and `DockTheme`
         // invert 0/1, so mixing them repaints the dock in the wrong palette.
         // Clock text comes from `core::clock`, which owns the date format,
@@ -114,6 +117,10 @@ impl App {
         // A reflection is this frame's mirrored pixels, so it belongs in the
         // presentation layer; hand it the geometry first.
         self.frame.set_reflection(self.dock.reflection_spec());
+        // The system backdrop fills whatever it is not told to leave alone, and
+        // this window is wider and taller than the bar it draws.
+        self.dock.material_clip(&mut self.clips);
+        self.frame.set_material_clip(&self.clips);
         // Before resolving the handle: a CPU re-capture can replace the texture.
         self.frame.refresh_frost(self.hwnd);
         // Resolve the backdrop once: `render` borrows the renderer mutably, so
@@ -244,6 +251,11 @@ impl App {
         // egui can ask for a frame while none of the dock's own flags are set.
         if let Some(left) = frame_repaint {
             timeout = timeout.min(left.as_millis().clamp(1, u128::from(u32::MAX)) as u32);
+        }
+        // Hover preview's dwell is a wall-clock deadline: wake at expiry rather
+        // than sleeping a whole fullscreen-check interval past it.
+        if let Some(left) = self.preview_wait_ms() {
+            timeout = timeout.min(left.max(1));
         }
         unsafe {
             MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);

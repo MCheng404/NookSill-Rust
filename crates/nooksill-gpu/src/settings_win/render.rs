@@ -1,7 +1,7 @@
 //! Settings window painting and theme/stat bookkeeping.
 
 use super::shell::shell_with_frost;
-use super::win::trace;
+use super::win::{client_size, trace};
 use super::*;
 
 impl SettingsWindow {
@@ -12,6 +12,15 @@ impl SettingsWindow {
     /// takes effect on the next frame, with no copy and no notification.
     pub fn render(&mut self, gpu: &Gpu, cfg: &mut Config) -> Result<(), GpuError> {
         let started = Instant::now();
+        // A border drag changes the window rect without rebuilding the
+        // renderer. Follow it before drawing so egui's screen rect and the
+        // layered presenter always match the visible window.
+        if let Some((w, h)) = client_size(self.hwnd) {
+            if self.renderer.size() != (w, h) {
+                self.renderer.resize(gpu, w, h)?;
+                self.next_repaint = Some(started);
+            }
+        }
         self.apply_theme(cfg.get_i32(Key::UiTheme));
 
         let raw = self.input.take(self.renderer.size(), self.ppp);
@@ -20,7 +29,7 @@ impl SettingsWindow {
         }
         let pos = self.pos;
         let hwnd = self.hwnd;
-        let frost = self.renderer.frost_on();
+        let backdrop = self.renderer.frost_backdrop();
         // The renderer owns the live capture field; copy it into UI state so
         // the shell, sidebar and cards shade from the same backdrop.
         let glow = self.renderer.glow_field();
@@ -28,7 +37,7 @@ impl SettingsWindow {
         let state = &mut self.state;
         let mut outcome = Outcome::default();
         let out = self.renderer.render(gpu, raw, hwnd, pos, |ui| {
-            shell_with_frost(ui, state, cfg, &mut outcome, frost);
+            shell_with_frost(ui, state, cfg, &mut outcome, backdrop);
         })?;
 
         self.outcome = outcome;
@@ -69,12 +78,18 @@ impl SettingsWindow {
         // thread. Pace continuous repaints to the display instead: input still
         // renders immediately, because a message sets the deadline itself.
         self.continuous = out.repaint_delay.is_zero();
+        // Deadlines are anchored to the frame START. Adding the interval to
+        // `now` here made the period frame_cost + interval: measured 24.0 ms
+        // frosted and 22.3 ms flat against a 16 ms cap, so the window ran at
+        // ~41 Hz and every extra millisecond of painting cost a millisecond of
+        // scroll smoothness. A frame that overran its slot is due immediately.
+        let anchor = started;
         self.next_repaint = if out.repaint_delay == Duration::MAX {
             None
         } else if self.continuous {
-            Some(Instant::now() + self.repaint_cap)
+            Some((anchor + self.repaint_cap).max(Instant::now()))
         } else {
-            Some(Instant::now() + out.repaint_delay)
+            Some((anchor + out.repaint_delay).max(Instant::now()))
         };
         Ok(())
     }
@@ -120,10 +135,10 @@ impl SettingsWindow {
         if self.last_stats_push.elapsed() >= Duration::from_millis(400) {
             self.last_stats_push = Instant::now();
             self.state.stats = format!(
-                "设置窗口 {:.2} ms/帧 · {:.0} fps · {:.1} 万次 Present",
+                "{:.2} ms/frame · {:.0} fps · {} presents",
                 self.frame_ms,
                 1000.0 / self.frame_ms.max(0.01),
-                self.samples as f32 / 10000.0
+                self.samples
             );
         }
     }

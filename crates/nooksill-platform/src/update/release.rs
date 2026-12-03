@@ -50,6 +50,8 @@ pub struct Release {
     pub version: Version,
     pub notes: String,
     pub exe: Asset,
+    /// True when `exe` is the portable `.zip`, false for legacy bare exes.
+    pub archive: bool,
     /// Optional: a `.sha256` side-car is only used when the API has no digest.
     pub sha256: Option<Asset>,
     pub prerelease: bool,
@@ -65,7 +67,7 @@ impl Release {
     pub fn from_tag(tag: &str) -> Option<Self> {
         let version = version_in(tag)?;
         let triple = format!("{}.{}.{}", version.major, version.minor, version.patch);
-        let exe_name = format!("NookSill-{triple}-win64.exe");
+        let exe_name = format!("NookSill-{triple}-win64.zip");
         let base = format!("https://github.com/{REPO}/releases/download/{tag}");
         Some(Self {
             tag: tag.to_owned(),
@@ -77,6 +79,7 @@ impl Release {
                 digest: None,
                 size: 0,
             },
+            archive: true,
             sha256: Some(Asset {
                 name: format!("{exe_name}.sha256"),
                 url: format!("{base}/{exe_name}.sha256"),
@@ -164,8 +167,9 @@ pub fn parse_release(doc: &Json) -> Result<Release, UpdateError> {
         .get("assets")
         .and_then(Json::as_arr)
         .ok_or(UpdateError::Json)?;
+    let mut zip = None;
     let mut exe = None;
-    let mut sha256 = None;
+    let mut sums = Vec::new();
     for item in assets {
         let (Some(name), Some(url)) = (
             item.get("name").and_then(Json::as_str),
@@ -189,17 +193,30 @@ pub fn parse_release(doc: &Json) -> Result<Release, UpdateError> {
                 .map(|v| v.max(0.0) as u64)
                 .unwrap_or(0),
         };
-        if name.ends_with(".exe.sha256") {
-            sha256 = Some(asset);
+        if name.ends_with(".zip.sha256") || name.ends_with(".exe.sha256") {
+            sums.push(asset);
+        } else if name.starts_with("NookSill-") && name.ends_with(".zip") {
+            zip = Some(asset);
         } else if name.ends_with(".exe") {
             exe = Some(asset);
         }
     }
+    let (package, archive) = match (zip, exe) {
+        (Some(zip), _) => (zip, true),
+        (None, Some(exe)) => (exe, false),
+        (None, None) => return Err(UpdateError::NoAsset),
+    };
+    let sha256 = sums
+        .iter()
+        .find(|sum| sum.name == format!("{}.sha256", package.name))
+        .cloned()
+        .or_else(|| sums.into_iter().next());
     Ok(Release {
         tag,
         version,
         notes,
-        exe: exe.ok_or(UpdateError::NoAsset)?,
+        exe: package,
+        archive,
         sha256,
         prerelease,
     })

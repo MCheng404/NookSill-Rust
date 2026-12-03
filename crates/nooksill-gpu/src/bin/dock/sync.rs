@@ -59,12 +59,32 @@ impl App {
             );
         }
         self.dock.replace_items(all);
+        // Rebuilt slots start at count zero; reuse the last scan immediately.
+        self.apply_window_counts();
         // Swaps are only allowed within one segment, so `Dock` needs the boundary.
         self.dock.set_pinned(self.raw.len());
         self.items_stale = false;
         // Keys of slots that no longer exist can never match again.
         self.icons.retain(self.raw.len() + self.temps.len());
         self.request_temp_icons();
+    }
+
+    /// Copy the latest per-app window counts onto displayed items.
+    fn apply_window_counts(&mut self) {
+        let counts = &self.window_counts;
+        let keys: Vec<Option<String>> = (0..self.dock.items.len())
+            .map(|i| {
+                self.item_at(i)
+                    .and_then(nooksill_core::running::running_key)
+            })
+            .collect();
+        for (slot, key) in self.dock.items.iter_mut().zip(keys) {
+            slot.window_count = key
+                .as_deref()
+                .and_then(|k| counts.get(k))
+                .copied()
+                .unwrap_or(0);
+        }
     }
 
     /// Apply the rebuild a drag deferred.
@@ -304,6 +324,11 @@ impl App {
             need_frame = true;
         }
         for out in self.scanner.drain() {
+            if let Some(counts) = out.window_counts {
+                self.window_counts = counts;
+                self.apply_window_counts();
+                need_frame = true;
+            }
             if let Some(running) = out.running {
                 if self.sync_temps(&running) {
                     need_frame = true;

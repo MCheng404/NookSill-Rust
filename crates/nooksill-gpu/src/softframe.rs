@@ -110,6 +110,11 @@ impl SoftFrame {
         Ok(())
     }
 
+    /// Forward the material silhouette to the presenter (system-backdrop mode).
+    pub fn set_material_clip(&mut self, clips: &[crate::present::Clip]) {
+        self.presenter.set_material_clip(clips);
+    }
+
     pub const fn set_reflection(&mut self, spec: Option<Reflection>) {
         self.reflection = spec;
     }
@@ -159,6 +164,15 @@ impl SoftFrame {
         self.refresh_frost(hwnd);
     }
 
+    /// Record that DWM owns the blur, so no capture is taken and none is
+    /// refreshed on a move or resize.
+    pub fn use_system_backdrop(&mut self, spec: crate::frost::Spec) {
+        self.frost_spec = Some(spec);
+        self.frost_hwnd = None;
+        self.frost_key = None;
+        self.frost = None;
+    }
+
     /// A changed radius has no next live frame to wait for, so re-capture now.
     pub fn set_frost_spec(&mut self, spec: crate::frost::Spec) {
         self.frost_spec = Some(spec);
@@ -176,17 +190,24 @@ impl SoftFrame {
     /// resize-sized capture replaces the texture handle, and a handle resolved
     /// earlier would then point at a freed texture.
     pub fn refresh_frost(&mut self, hwnd: HWND) {
+        if !crate::frost::mode().captures() {
+            return;
+        }
         let Some(spec) = self.frost_spec else { return };
         let key = self.capture_key(hwnd, spec);
         if self.frost_key == Some(key) {
             return;
         }
-        self.frost_key = Some(key);
         #[cfg(test)]
         {
             self.captures += 1;
         }
-        spec.apply_soft(self, hwnd, self.pixels_per_point);
+        // Only a landed capture may settle the key. Recording it up front turned
+        // one transient failure into a permanently unfrosted bar, because a
+        // static window never produces a different key to retry on.
+        if spec.apply_soft(self, hwnd, self.pixels_per_point) {
+            self.frost_key = Some(key);
+        }
     }
 
     fn capture_key(&self, hwnd: HWND, spec: crate::frost::Spec) -> CaptureKey {
@@ -241,6 +262,13 @@ impl SoftFrame {
             .get(&egui::ViewportId::ROOT)
             .map_or(Duration::MAX, |v| v.repaint_delay);
         let cursor = full.platform_output.cursor_icon;
+        // The CPU fallback has to honour egui's copy contract too, otherwise
+        // Ctrl+C dies whenever `GPUAccel = 0` sends the frame down this path.
+        for command in &full.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::clipboard::set_text(text);
+            }
+        }
         let egui::FullOutput {
             shapes,
             pixels_per_point,
@@ -320,6 +348,7 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::{
             DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
         };
+        let _serial = crate::frost::mode_test_guard();
         let hwnd = layered_window(400, 200);
         let mut f = SoftFrame::new(400, 200, 1.0).expect("DIB");
         let spec = crate::frost::Spec {
@@ -358,6 +387,80 @@ mod tests {
         // delta drained.
         let mut out = f.ctx().run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
+        unsafe { DestroyWindow(hwnd) }.expect("destroy");
+    }
+
+    /// A capture that cannot land must neither drop the backdrop already on
+    /// screen nor settle the key: the first would flash the unfrosted fill for a
+    /// frame, the second would keep it off until the window moved.
+    #[test]
+    fn a_failed_capture_keeps_the_backdrop_and_retries() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        let _serial = crate::frost::mode_test_guard();
+        let hwnd = layered_window(400, 200);
+        let mut f = SoftFrame::new(400, 200, 1.0).expect("DIB");
+        let spec = crate::frost::Spec {
+            radius: 4,
+            corner_pt: 0.0,
+        };
+        f.start_live_frost(hwnd, spec, 1.0);
+        assert!(f.frost_backdrop().is_some(), "arming loaded a backdrop");
+        assert!(f.frost_key.is_some(), "a landed capture settles the key");
+
+        // No window behind this handle, so there is nothing to capture.
+        let landed = spec.apply_soft(&mut f, HWND::default(), 1.0);
+        assert!(!landed, "a null window cannot produce a backdrop");
+        assert!(
+            f.frost_backdrop().is_some(),
+            "the backdrop on screen must survive a failed capture"
+        );
+
+        f.frost_key = None;
+        f.refresh_frost(HWND::default());
+        assert!(
+            f.frost_key.is_none(),
+            "a failed capture must leave the key unset so the next tick retries"
+        );
+        f.refresh_frost(hwnd);
+        assert!(
+            f.frost_key.is_some(),
+            "the retry lands once the window is back"
+        );
+
+        let mut out = f.ctx().run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        unsafe { DestroyWindow(hwnd) }.expect("destroy");
+    }
+
+    /// The host backdrop mode must take no capture at all: not on arming, not
+    /// on a move, not on a blur change. That is the whole point of the mode, and
+    /// a stray `apply_soft` would quietly bring the polling cost back.
+    #[test]
+    fn the_system_backdrop_mode_never_captures() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+        };
+        let _serial = crate::frost::mode_test_guard();
+        let hwnd = layered_window(400, 200);
+        let mut f = SoftFrame::new(400, 200, 1.0).expect("DIB");
+        let spec = crate::frost::Spec {
+            radius: 4,
+            corner_pt: 0.0,
+        };
+        crate::frost::set_mode(crate::frost::Mode::HostBackdrop);
+        f.start_live_frost(hwnd, spec, 1.0);
+        assert_eq!(f.captures, 0, "arming must not capture");
+        assert!(f.frost_backdrop().is_none(), "no texture of our own");
+        unsafe { SetWindowPos(hwnd, None, 120, 80, 400, 200, SWP_NOZORDER | SWP_NOACTIVATE) }
+            .expect("move");
+        f.refresh_frost(hwnd);
+        f.set_frost_spec(crate::frost::Spec {
+            radius: 9,
+            corner_pt: 0.0,
+        });
+        assert_eq!(f.captures, 0, "neither a move nor a blur change captures");
+        crate::frost::set_mode(crate::frost::Mode::Capture);
         unsafe { DestroyWindow(hwnd) }.expect("destroy");
     }
 

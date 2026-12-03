@@ -19,7 +19,7 @@ impl App {
             let dark = self
                 .dock
                 .cfg
-                .dock_is_dark(nooksill_platform::theme::is_dark());
+                .widget_is_dark(nooksill_platform::theme::is_dark());
             if trace::geom() {
                 eprintln!("[widget] 卡片被点：{kind:?}");
             }
@@ -31,6 +31,11 @@ impl App {
             }
             if kind != nooksill_core::layout::WidgetKind::CtrlCenter {
                 if let Some(w) = self.cc_slot.as_mut() {
+                    w.hide();
+                }
+            }
+            if kind != nooksill_core::layout::WidgetKind::Tray {
+                if let Some(w) = self.tray_slot.as_mut() {
                     w.hide();
                 }
             }
@@ -121,12 +126,54 @@ impl App {
                     }
                 }
                 nooksill_core::layout::WidgetKind::Tray => {
-                    // `Win+B` then Enter: pure keystroke simulation, no panel
-                    // and no config change.
-                    if trace::geom() {
-                        eprintln!("[widget] 打开系统托盘");
+                    // A second click closes the panel. Otherwise open it and
+                    // start the cache enumeration on a worker.
+                    if self.tray_slot.as_ref().is_some_and(|w| w.visible()) {
+                        if let Some(w) = self.tray_slot.as_mut() {
+                            w.hide();
+                        }
+                    } else {
+                        // Panels are mutually exclusive; the tray grid must not
+                        // float on top of another card's popup.
+                        let _ = self.hide_panels();
+                        if self.tray_slot.is_none() {
+                            let layout = nooksill_core::config::TrayAppsLayout::from_code(
+                                self.dock
+                                    .cfg
+                                    .get_i32(nooksill_core::config::Key::TRAY_APPS_LAYOUT),
+                            );
+                            let list_rows = self
+                                .dock
+                                .cfg
+                                .get_i32(nooksill_core::config::Key::TRAY_LIST_ROWS)
+                                .max(0) as usize;
+                            let list_overflow = nooksill_core::config::TrayListOverflow::from_code(
+                                self.dock
+                                    .cfg
+                                    .get_i32(nooksill_core::config::Key::TRAY_LIST_OVERFLOW),
+                            );
+                            self.tray_slot = Some(TrayWindow::new(
+                                &self.gpu()?,
+                                self.ppp,
+                                dark,
+                                layout,
+                                list_rows,
+                                list_overflow,
+                            )?);
+                        }
+                        let anchor = self.dock.widget_screen_rect(
+                            nooksill_core::layout::WidgetKind::Tray,
+                            self.pos.0,
+                            self.pos.1,
+                        );
+                        if let Some(win) = self.tray_slot.as_mut() {
+                            win.set_loading();
+                            if let Some(anchor) = anchor {
+                                win.show_at(anchor, self.dock.cfg.edge);
+                            }
+                        }
+                        self.refresh_tray()?;
                     }
-                    nooksill_platform::sysact::open_tray();
                 }
                 nooksill_core::layout::WidgetKind::Tool => {
                     // A second click on the card closes it.
@@ -158,11 +205,38 @@ impl App {
                         }
                     }
                 }
+                nooksill_core::layout::WidgetKind::Desk => {
+                    self.desktop.toggle();
+                }
+                nooksill_core::layout::WidgetKind::Ime => {
+                    use nooksill_gpu::menu::{ImeCmd, MenuCmd, MenuEntry};
+                    let mut entries = vec![
+                        MenuEntry::plain(
+                            nooksill_core::i18n::t("On-screen keyboard"),
+                            MenuCmd::Ime(ImeCmd::Keyboard),
+                        ),
+                        MenuEntry::with_rule(
+                            nooksill_core::i18n::t("Emoji and symbols"),
+                            MenuCmd::Ime(ImeCmd::Emoji),
+                        ),
+                    ];
+                    let current = nooksill_platform::ime::current();
+                    for layout in nooksill_platform::ime::layouts() {
+                        entries.push(MenuEntry::checked(
+                            &layout.name,
+                            MenuCmd::Ime(ImeCmd::Switch(layout.hkl)),
+                            current == Some(layout.hkl),
+                        ));
+                    }
+                    if let Some(cmd) = self.popup_entries(entries)? {
+                        self.run_menu_cmd(cmd, None);
+                    }
+                }
                 _ => {}
             }
         }
         // Repaint when due; the data changes once a second.
-        let mut need = false;
+        let mut need = self.sync_widget_theme();
         if let Some(win) = self.resmon_slot.as_mut() {
             if win.visible() && win.due() {
                 win.render(Self::panel_device(&self.gpu)?)?;
@@ -206,9 +280,10 @@ impl App {
                 need = true;
             }
             if win.dirty_theme {
-                // The theme is not cached: `theme::is_dark()` reads the registry
-                // every time, so the next frame is already correct; this only
-                // guarantees that frame happens.
+                // The tile wrote `self.dark` itself when it toggled the system
+                // theme, so this panel is already correct; the others are
+                // picked up by `sync_widget_theme`. The flag only guarantees
+                // that one more frame happens.
                 win.dirty_theme = false;
                 need = true;
             }

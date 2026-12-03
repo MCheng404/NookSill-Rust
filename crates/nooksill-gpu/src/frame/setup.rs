@@ -70,10 +70,12 @@ impl FrameRenderer {
             frost: None,
             frost_corner: 0.0,
             glow: None,
+            glow_at: None,
             frost_whole: true,
             live: None,
             frost_spec: None,
             frost_hwnd: None,
+            system_backdrop: false,
             next_repaint: None,
         })
     }
