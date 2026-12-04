@@ -856,6 +856,7 @@ name = "nooksill-menu-hook"
 version = "2.0.1"
 dependencies = [
  "nooksill-core",
+ "nooksill-detour",
  "nooksill-shm",
  "windows",
  "windows-core",

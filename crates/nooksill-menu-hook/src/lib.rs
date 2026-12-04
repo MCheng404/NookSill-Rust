@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::core::{BOOL, PCWSTR};
@@ -46,6 +46,7 @@ pub struct HookProbe {
 }
 
 mod notify;
+mod probe;
 mod tone;
 
 static MODULE: OnceLock<isize> = OnceLock::new();
@@ -55,6 +56,7 @@ static PIN: OnceLock<usize> = OnceLock::new();
 // Most messages repeat the same non-menu window; skip the lock and the probe.
 static LAST_PLAIN: AtomicIsize = AtomicIsize::new(0);
 static TICKS: AtomicU32 = AtomicU32::new(0);
+static PROBE_TRIED: AtomicBool = AtomicBool::new(false);
 
 /// DLL entry point. Keep it allocation-free and lock-free.
 #[no_mangle]
@@ -165,6 +167,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     // message must probe, later ones only every 32nd to keep the path cheap.
     if TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(32) {
         notify::refresh_modules();
+        if !PROBE_TRIED.swap(true, Ordering::Relaxed) {
+            probe::install_if_explorer();
+        }
     }
     if code >= 0 && lparam.0 != 0 {
         // SAFETY: GetMessage hooks receive a writable MSG pointer.

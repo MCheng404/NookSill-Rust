@@ -5963,10 +5963,20 @@ GUID + Age，按需从 `msdl.microsoft.com` 下载 PDB（缓存到 `<root>/<guid
 5. 实测坑：WinHTTP 默认协商 TLS 1.0，符号服务器拒绝；必须显式
    `WINHTTP_OPTION_SECURE_PROTOCOLS = TLS 1.2`。
 
-**第三阶段（尚未实施）**
+**第三阶段（已实施：只读探针）**
 
-1. 注入 DLL 在 `explorer.exe` 内用 `nooksill-detour` 挂 `Show` / `Measure`。
-2. 用 vtable 校验 + XAML 成员反射读 `IconViewModel` 的 `AppFriendlyName`、tooltip 与
-   溢出区状态。
-3. 结果写进现有托盘快照作为补充字段。**位图与回调仍由 `Shell_NotifyIconW` hook 提供**：
+1. 注入 DLL 在 `explorer.exe` 内用 `nooksill-detour` 挂 `Show` / `Measure`
+   （`menu-hook/probe.rs`）。只在进程是 `explorer.exe`、`SystemTray.dll` 已加载、
+   Dock 发布了 RVA 时安装，任一条件不满足就静默跳过。
+2. 两个 hook **只记录**调用次数与 `this` 指针，然后原样转发给 trampoline：不读任何
+   内部接口、不改行为。参数原样传递，所以即使签名理解有偏差也不会破坏调用。
+3. 遥测写在 `SymsTable` 的 `probe_state` / `show_calls` / `measure_calls` /
+   `show_self` / `measure_self`，Dock 侧用 `tray_probe` example 读。
+4. 开关就是 `NOOKSILL_TRAY_SYMS`：不设就不发布 RVA，探针也就不会安装。
+
+**第四阶段（尚未实施）**
+
+1. 探针稳定后，用 vtable 校验 + XAML 成员反射读 `IconViewModel` 的
+   `AppFriendlyName`、tooltip 与溢出区状态。
+2. 结果写进现有托盘快照作为补充字段。**位图与回调仍由 `Shell_NotifyIconW` hook 提供**：
    tray-overflow-list 不产出图标位图，它复用 explorer 自己的 XAML 图标元素。

@@ -12,7 +12,7 @@
 
 mod syms;
 
-pub use syms::{SymsReader, SymsTable, SymsWriter, SYMS_SLOTS};
+pub use syms::{ProbeSink, SymsReader, SymsTable, SymsWriter, SYMS_SLOTS};
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 

@@ -29,8 +29,13 @@ pub struct SymsTable {
     pub magic: AtomicU32,
     pub version: AtomicU32,
     pub count: AtomicU32,
-    pub reserved: AtomicU32,
+    pub probe_state: AtomicU32,
     pub rvas: [AtomicU64; SYMS_SLOTS],
+    // Read-only probe telemetry written by the injected copy in explorer.exe.
+    pub show_calls: AtomicU32,
+    pub measure_calls: AtomicU32,
+    pub show_self: AtomicU64,
+    pub measure_self: AtomicU64,
 }
 
 fn wide_name() -> Vec<u16> {
@@ -170,6 +175,79 @@ impl SymsReader {
     pub fn count(&self) -> usize {
         self.table().count.load(Ordering::Acquire) as usize
     }
+
+    /// Probe state: 0 not tried, 1 installed, 2 refused.
+    #[must_use]
+    pub fn probe_state(&self) -> u32 {
+        self.table().probe_state.load(Ordering::Acquire)
+    }
+
+    /// How often the overflow flyout was shown.
+    #[must_use]
+    pub fn show_calls(&self) -> u32 {
+        self.table().show_calls.load(Ordering::Acquire)
+    }
+
+    /// How often the overflow flyout was measured.
+    #[must_use]
+    pub fn measure_calls(&self) -> u32 {
+        self.table().measure_calls.load(Ordering::Acquire)
+    }
+
+    /// `this` pointer of the last `Show` call, or zero.
+    #[must_use]
+    pub fn show_self(&self) -> u64 {
+        self.table().show_self.load(Ordering::Acquire)
+    }
+
+    /// `this` pointer of the last `Measure` call, or zero.
+    #[must_use]
+    pub fn measure_self(&self) -> u64 {
+        self.table().measure_self.load(Ordering::Acquire)
+    }
+}
+
+/// Write side of the probe telemetry, used by the injected copy.
+#[derive(Debug)]
+pub struct ProbeSink {
+    view: *mut u8,
+}
+
+// SAFETY: every field is atomic and the view is never unmapped.
+unsafe impl Send for ProbeSink {}
+unsafe impl Sync for ProbeSink {}
+
+impl ProbeSink {
+    /// Open the mapping the Dock published; `None` when it is absent.
+    pub fn open() -> Option<Self> {
+        SymsReader::open().map(|reader| Self {
+            view: reader.view.cast_mut(),
+        })
+    }
+
+    fn table(&self) -> &SymsTable {
+        // SAFETY: the view covers a whole `SymsTable` and is never unmapped.
+        unsafe { &*self.view.cast::<SymsTable>() }
+    }
+
+    /// Record the outcome of a probe install attempt.
+    pub fn set_state(&self, state: u32) {
+        self.table().probe_state.store(state, Ordering::Release);
+    }
+
+    /// Record one `Show` call and its `this` pointer.
+    pub fn record_show(&self, this: u64) {
+        let table = self.table();
+        table.show_self.store(this, Ordering::Release);
+        table.show_calls.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Record one `Measure` call and its `this` pointer.
+    pub fn record_measure(&self, this: u64) {
+        let table = self.table();
+        table.measure_self.store(this, Ordering::Release);
+        table.measure_calls.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 #[cfg(test)]
@@ -180,7 +258,7 @@ mod tests {
     #[test]
     fn the_table_holds_every_label_with_room_to_spare() {
         assert!(SYMS_SLOTS >= LABELS.len());
-        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8);
+        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8 + 24);
     }
 
     #[test]

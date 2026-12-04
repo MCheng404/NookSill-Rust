@@ -129,6 +129,10 @@
   `nooksill_gpu::tray_syms::publish_if_enabled()` 在 boot 时解析并发布 RVA，由
   `NOOKSILL_TRAY_SYMS` 环境变量开关（默认关，首次要下 11 MB PDB）。注入侧仍未接入，
   explorer 未被改动。
+- 第七轮：注入侧接入**只读探针**（`menu-hook/probe.rs`）：在 `explorer.exe` 内对
+  `Show` / `Measure` 装 detour，只记录调用次数与 `this` 指针后原样转发，不读任何内部
+  接口、不改行为；遥测写进 `SymsTable`，用 `tray_probe` example 读。开关仍是
+  `NOOKSILL_TRAY_SYMS`，不设就不安装。
 
 **依据 / 代价**
 
