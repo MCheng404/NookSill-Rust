@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use nooksill_detour::Detour;
 use nooksill_shm::{ProbeSink, SymsReader};
 use windows::core::w;
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 
 /// `LABELS` index of the two hook targets in the shared table.
@@ -23,6 +24,20 @@ static SHOW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static MEASURE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SINK: OnceLock<ProbeSink> = OnceLock::new();
 static KEEP: OnceLock<Mutex<Vec<Detour>>> = OnceLock::new();
+
+/// Count one message-hook entry; cheap enough for every message.
+pub fn note_hook_call() {
+    if let Some(sink) = SINK.get() {
+        sink.record_hook_call();
+        return;
+    }
+    if let Some(sink) = ProbeSink::open() {
+        let _ = SINK.set(sink);
+        if let Some(sink) = SINK.get() {
+            sink.record_hook_call();
+        }
+    }
+}
 
 /// Install the two detours when this process is explorer and the Dock
 /// published the symbol table. Every failure path returns quietly.
@@ -36,17 +51,20 @@ pub fn install_if_explorer() {
     let Some(sink) = ProbeSink::open() else {
         return;
     };
+    sink.record_explorer();
     let (Some(show_rva), Some(measure_rva)) = (reader.rva(SHOW_SLOT), reader.rva(MEASURE_SLOT))
     else {
         sink.set_state(2);
         return;
     };
     // SAFETY: the module is already mapped in this process.
-    let Ok(module) = (unsafe { GetModuleHandleW(w!("SystemTray.dll")) }) else {
+    let module = unsafe { GetModuleHandleW(w!("SystemTray.dll")) }.ok();
+    let base = module.map_or(0, |handle: HMODULE| handle.0 as usize);
+    sink.set_tray_module(base as u64);
+    if base == 0 {
         sink.set_state(2);
         return;
-    };
-    let base = module.0 as usize;
+    }
     let _ = SINK.set(sink);
     let keep = KEEP.get_or_init(|| Mutex::new(Vec::new()));
     let mut installed = 0_usize;

@@ -16,6 +16,12 @@ fn main() {
         reader.probe_state()
     );
     println!(
+        "hook calls={}  explorer seen={}  SystemTray base={:#x}",
+        reader.hook_calls(),
+        reader.explorer_seen(),
+        reader.tray_module()
+    );
+    println!(
         "Show    calls={} self={:#x}",
         reader.show_calls(),
         reader.show_self()

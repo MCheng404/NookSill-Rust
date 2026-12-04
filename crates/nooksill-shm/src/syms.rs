@@ -36,6 +36,11 @@ pub struct SymsTable {
     pub measure_calls: AtomicU32,
     pub show_self: AtomicU64,
     pub measure_self: AtomicU64,
+    // Entry diagnostics: how often the message hook ran and where the tray
+    // module sits, so a probe that never installs can be explained.
+    pub hook_calls: AtomicU32,
+    pub explorer_seen: AtomicU32,
+    pub tray_module: AtomicU64,
 }
 
 fn wide_name() -> Vec<u16> {
@@ -205,6 +210,24 @@ impl SymsReader {
     pub fn measure_self(&self) -> u64 {
         self.table().measure_self.load(Ordering::Acquire)
     }
+
+    /// How often the message hook ran in the process that owns the probe.
+    #[must_use]
+    pub fn hook_calls(&self) -> u32 {
+        self.table().hook_calls.load(Ordering::Acquire)
+    }
+
+    /// Nonzero once a process identified itself as explorer.
+    #[must_use]
+    pub fn explorer_seen(&self) -> u32 {
+        self.table().explorer_seen.load(Ordering::Acquire)
+    }
+
+    /// Base of `SystemTray.dll` in that process, or zero when it is not loaded.
+    #[must_use]
+    pub fn tray_module(&self) -> u64 {
+        self.table().tray_module.load(Ordering::Acquire)
+    }
 }
 
 /// Write side of the probe telemetry, used by the injected copy.
@@ -248,6 +271,21 @@ impl ProbeSink {
         table.measure_self.store(this, Ordering::Release);
         table.measure_calls.fetch_add(1, Ordering::AcqRel);
     }
+
+    /// Count one message-hook entry.
+    pub fn record_hook_call(&self) {
+        self.table().hook_calls.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Record that a process identified itself as explorer.
+    pub fn record_explorer(&self) {
+        self.table().explorer_seen.store(1, Ordering::Release);
+    }
+
+    /// Record the tray module base, or zero when it is not loaded.
+    pub fn set_tray_module(&self, base: u64) {
+        self.table().tray_module.store(base, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
@@ -258,7 +296,7 @@ mod tests {
     #[test]
     fn the_table_holds_every_label_with_room_to_spare() {
         assert!(SYMS_SLOTS >= LABELS.len());
-        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8 + 24);
+        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8 + 40);
     }
 
     #[test]

@@ -162,6 +162,7 @@ fn pin_self() {
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // Each injected process takes its own reference before any patch is made.
     pin_self();
+    probe::note_hook_call();
     // Windows loads this DLL into each GUI process before calling the hook.
     // Re-check imports so modules loaded later are patched too; the first
     // message must probe, later ones only every 32nd to keep the path cheap.
