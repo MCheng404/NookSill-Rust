@@ -124,6 +124,11 @@
   PDB GUID + Age，按需从微软符号服务器下载 PDB 并缓存，用 DbgHelp 枚举符号、按
   mangled 名片段匹配 10 个内部目标（`Show` / `Measure` / 三个 IID / 三个 vftable /
   两个 getter），输出 RVA 表并缓存。本阶段只做解析，不注入、不改运行时行为。
+- 第六轮：新增 `nooksill-detour`（x64 内联 hook：长度解码 + trampoline + RIP 重定位，
+  未知编码拒绝安装）与 `nooksill-shm::SymsTable`（`Local\NookSillTraySyms`）；
+  `nooksill_gpu::tray_syms::publish_if_enabled()` 在 boot 时解析并发布 RVA，由
+  `NOOKSILL_TRAY_SYMS` 环境变量开关（默认关，首次要下 11 MB PDB）。注入侧仍未接入，
+  explorer 未被改动。
 
 **依据 / 代价**
 
