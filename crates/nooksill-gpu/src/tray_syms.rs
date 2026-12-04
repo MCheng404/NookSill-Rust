@@ -9,21 +9,15 @@ use std::path::PathBuf;
 use nooksill_core::tray_syms::LABELS;
 use nooksill_shm::SymsWriter;
 
-const SYSTEM_APPS: &str = r"C:\Windows\SystemApps";
-
 /// Resolve and publish the table when the opt-in variable is present.
 pub fn publish_if_enabled() {
     if std::env::var_os("NOOKSILL_TRAY_SYMS").is_none() {
         return;
     }
-    let Some(dll) = system_tray_dll() else {
-        eprintln!("[tray-syms] SystemTray.dll not found under {SYSTEM_APPS}");
-        return;
-    };
-    let table = match nooksill_tray_syms::resolve(&dll, &cache_root()) {
+    let table = match nooksill_tray_syms::resolve_all(&cache_root()) {
         Ok(table) => table,
         Err(error) => {
-            eprintln!("[tray-syms] resolve failed for {}: {error}", dll.display());
+            eprintln!("[tray-syms] resolve failed: {error}");
             return;
         }
     };
@@ -37,19 +31,10 @@ pub fn publish_if_enabled() {
         .collect();
     writer.publish(&rvas);
     eprintln!(
-        "[tray-syms] published {}/{} RVAs for pdb {}",
+        "[tray-syms] published {}/{} RVAs",
         table.resolved(),
-        LABELS.len(),
-        table.id.key()
+        LABELS.len()
     );
-}
-
-fn system_tray_dll() -> Option<PathBuf> {
-    std::fs::read_dir(SYSTEM_APPS)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path().join("SystemTray.dll"))
-        .find(|candidate| candidate.is_file())
 }
 
 fn cache_root() -> PathBuf {
@@ -71,7 +56,7 @@ mod tests {
 
     #[test]
     fn the_publish_order_follows_the_shared_labels() {
-        assert_eq!(LABELS.len(), 10);
+        assert_eq!(LABELS.len(), 19);
         assert!(LABELS.iter().all(|label| !label.is_empty()));
     }
 }

@@ -5,7 +5,8 @@
 //! order from here so no Win32 crate has to be shared between them.
 
 /// Labels in the order the shared RVA table stores them.
-pub const LABELS: [&str; 10] = [
+pub const LABELS: [&str; 19] = [
+    // SystemTray.dll
     "OverflowXamlIslandManager::Show",
     "NotificationAreaOverflow::Measure",
     "IID IIconConfiguration",
@@ -16,7 +17,20 @@ pub const LABELS: [&str; 10] = [
     "IconsDataModel::get_UDKObject",
     "IID IIconContentViewModel",
     "vftable ImageIconContentViewModel",
+    "IID IIconViewModel",
+    "vftable IconViewModel",
+    "IconViewModel::get_Configuration",
+    // Windows.UI.Xaml.dll
+    "IID IVisualTreeHelperStatics",
+    "vftable VisualTreeHelper",
+    "VisualTreeHelper::GetChildrenCount",
+    "VisualTreeHelper::GetChild",
+    "IID IFrameworkElement",
+    "vftable FrameworkElement",
 ];
+
+/// Index of the first label that belongs to `Windows.UI.Xaml.dll`.
+pub const XAML_FIRST: usize = 13;
 
 #[cfg(test)]
 mod tests {
@@ -34,5 +48,6 @@ mod tests {
     fn the_hook_targets_come_first() {
         assert!(LABELS[0].ends_with("::Show"));
         assert!(LABELS[1].ends_with("::Measure"));
+        assert!(XAML_FIRST < LABELS.len());
     }
 }

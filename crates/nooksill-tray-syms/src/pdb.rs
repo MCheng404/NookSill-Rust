@@ -106,9 +106,10 @@ pub fn cache_dir(root: &Path, id: &PdbId) -> PathBuf {
 }
 
 /// Download the PDB into `dir` unless it is already there.
-pub fn ensure_pdb(id: &PdbId, dir: &Path) -> Result<PathBuf, SymError> {
+pub fn ensure_pdb(id: &PdbId, dir: &Path, module: &str) -> Result<PathBuf, SymError> {
     fs::create_dir_all(dir).map_err(|_| SymError::Io)?;
-    let target = dir.join("SystemTray.pdb");
+    let pdb = module.replace(".dll", ".pdb");
+    let target = dir.join(&pdb);
     if target.metadata().is_ok_and(|meta| meta.len() > 0) {
         return Ok(target);
     }

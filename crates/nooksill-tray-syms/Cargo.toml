@@ -13,3 +13,6 @@ windows.workspace = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+[dev-dependencies]
+nooksill-core.workspace = true

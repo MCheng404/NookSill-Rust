@@ -16,8 +16,8 @@ use windows::Win32::System::Memory::{
 const SYMS_NAME: &str = r"Local\NookSillTraySyms";
 const SYMS_MAGIC: u32 = 0x4E4F_5359;
 const SYMS_VERSION: u32 = 1;
-/// Room for the ten known labels plus later additions.
-pub const SYMS_SLOTS: usize = 16;
+/// Room for every known label plus later additions.
+pub const SYMS_SLOTS: usize = 32;
 
 static WRITER_VIEW: AtomicUsize = AtomicUsize::new(0);
 static READER_VIEW: AtomicUsize = AtomicUsize::new(0);

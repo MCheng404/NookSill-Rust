@@ -1,4 +1,7 @@
-//! DbgHelp enumeration and mangled name matching for `SystemTray.dll`.
+//! DbgHelp enumeration and mangled name matching for the tray modules.
+//!
+//! Mangled fragments per target. Mangled names start with `?`, which keeps the
+//! private `catch$` / `dtor$` records out of the match.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,9 +19,8 @@ use crate::SymError;
 /// Load base used while enumerating; RVAs are relative to it.
 const PROBE_BASE: u64 = 0x1_0000_0000;
 
-/// Mangled fragments per target. Mangled names start with `?`, which keeps the
-/// private `catch$` / `dtor$` records out of the match.
-pub const TARGETS: [(&str, &[&str]); 10] = [
+/// Targets that live in `SystemTray.dll`.
+pub const SYSTEM_TRAY_TARGETS: [(&str, &[&str]); 13] = [
     (
         "OverflowXamlIslandManager::Show",
         &["?Show@OverflowXamlIslandManager@SystemTray@winrt@@"],
@@ -71,6 +73,51 @@ pub const TARGETS: [(&str, &[&str]); 10] = [
             "??_7?$produce@UImageIconContentViewModel@implementation@SystemTray@winrt@@UIIconContentViewModel@",
         ],
     ),
+    (
+        "IID IIconViewModel",
+        &["??$guid_v@UIIconViewModel@SystemTray@winrt@@@impl@winrt@@"],
+    ),
+    (
+        "vftable IconViewModel",
+        &["??_7?$produce@UIconViewModel@implementation@SystemTray@winrt@@UIIconViewModel@"],
+    ),
+    (
+        "IconViewModel::get_Configuration",
+        &[
+            "?get_Configuration@?$produce@UIconViewModel@implementation@SystemTray@winrt@@UIIconViewModel@",
+        ],
+    ),
+];
+
+/// Targets that live in `Windows.UI.Xaml.dll`.
+pub const XAML_TARGETS: [(&str, &[&str]); 6] = [
+    (
+        "IID IVisualTreeHelperStatics",
+        &["??$guid_v@UIVisualTreeHelperStatics@Media@Xaml@UI@Windows@winrt@@@impl@winrt@@"],
+    ),
+    (
+        "vftable VisualTreeHelper",
+        &[
+            "??_7?$produce@UVisualTreeHelper@",
+            "IVisualTreeHelperStatics@",
+        ],
+    ),
+    (
+        "VisualTreeHelper::GetChildrenCount",
+        &["?GetChildrenCount@?$produce@UVisualTreeHelper@"],
+    ),
+    (
+        "VisualTreeHelper::GetChild",
+        &["?GetChild@?$produce@UVisualTreeHelper@"],
+    ),
+    (
+        "IID IFrameworkElement",
+        &["??$guid_v@UIFrameworkElement@Xaml@UI@Windows@winrt@@@impl@winrt@@"],
+    ),
+    (
+        "vftable FrameworkElement",
+        &["??_7?$produce@UFrameworkElement@", "UIFrameworkElement@"],
+    ),
 ];
 
 type Collected = Vec<(String, u64)>;
@@ -98,10 +145,54 @@ unsafe extern "system" fn collect(
     windows::core::BOOL(1)
 }
 
-/// Enumerate `dll` with `pdb_dir` on the search path and match every target.
-pub fn resolve(dll: &Path, pdb_dir: &Path) -> Result<BTreeMap<String, u64>, SymError> {
+/// Every symbol DbgHelp reports for `dll`, for diagnosing renamed targets.
+pub fn enumerate(dll: &Path, pdb_dir: &Path) -> Result<Collected, SymError> {
     let image = wide(&dll.to_string_lossy());
-    let module = wide("SystemTray.dll");
+    let module = wide(&dll.file_name().unwrap_or_default().to_string_lossy());
+    let search = wide(&pdb_dir.to_string_lossy());
+    // SAFETY: a pseudo handle plus an explicit search path is the documented setup.
+    let process: HANDLE = unsafe { GetCurrentProcess() };
+    unsafe {
+        SymSetOptions(SYMOPT_DEFERRED_LOADS);
+    }
+    if unsafe { SymInitializeW(process, PCWSTR(search.as_ptr()), false) }.is_err() {
+        return Err(SymError::Symbols);
+    }
+    let base = unsafe {
+        SymLoadModuleExW(
+            process,
+            None,
+            PCWSTR(image.as_ptr()),
+            PCWSTR(module.as_ptr()),
+            PROBE_BASE,
+            0,
+            None,
+            None,
+        )
+    };
+    let mut symbols: Collected = Vec::new();
+    if base != 0 {
+        let context: *const core::ffi::c_void = (&raw mut symbols).cast();
+        let _ =
+            unsafe { SymEnumSymbolsW(process, base, PCWSTR::null(), Some(collect), Some(context)) };
+    }
+    unsafe {
+        let _ = SymCleanup(process);
+    }
+    if symbols.is_empty() {
+        return Err(SymError::Symbols);
+    }
+    Ok(symbols)
+}
+
+/// Enumerate `dll` with `pdb_dir` on the search path and match `targets`.
+pub fn resolve(
+    dll: &Path,
+    pdb_dir: &Path,
+    targets: &[(&str, &[&str])],
+) -> Result<BTreeMap<String, u64>, SymError> {
+    let image = wide(&dll.to_string_lossy());
+    let module = wide(&dll.file_name().unwrap_or_default().to_string_lossy());
     let search = wide(&pdb_dir.to_string_lossy());
     // SAFETY: a pseudo handle plus an explicit search path is the documented setup.
     let process: HANDLE = unsafe { GetCurrentProcess() };
@@ -136,12 +227,12 @@ pub fn resolve(dll: &Path, pdb_dir: &Path) -> Result<BTreeMap<String, u64>, SymE
         return Err(SymError::Symbols);
     }
     let mut rvas = BTreeMap::new();
-    for (label, wanted) in TARGETS {
+    for (label, wanted) in targets {
         let found = symbols.iter().find(|(name, _)| {
             name.starts_with('?') && wanted.iter().all(|part| name.contains(part))
         });
         if let Some((_, address)) = found {
-            rvas.insert(label.to_owned(), address.saturating_sub(base));
+            rvas.insert((*label).to_owned(), address.saturating_sub(base));
         }
     }
     Ok(rvas)
@@ -153,28 +244,39 @@ mod tests {
 
     #[test]
     fn the_target_labels_match_the_shared_table_order() {
-        for (index, (label, _)) in TARGETS.iter().enumerate() {
+        for (index, (label, _)) in SYSTEM_TRAY_TARGETS.iter().enumerate() {
             assert_eq!(*label, nooksill_core::tray_syms::LABELS[index]);
+        }
+        let first = nooksill_core::tray_syms::XAML_FIRST;
+        for (index, (label, _)) in XAML_TARGETS.iter().enumerate() {
+            assert_eq!(*label, nooksill_core::tray_syms::LABELS[first + index]);
         }
     }
 
     #[test]
     fn every_target_has_at_least_one_fragment() {
-        assert!(TARGETS.iter().all(|(_, parts)| !parts.is_empty()));
+        assert!(SYSTEM_TRAY_TARGETS
+            .iter()
+            .all(|(_, parts)| !parts.is_empty()));
+        assert!(XAML_TARGETS.iter().all(|(_, parts)| !parts.is_empty()));
     }
 
     #[test]
-    fn the_fragment_table_has_no_duplicate_labels() {
-        let mut labels = TARGETS.iter().map(|(label, _)| *label).collect::<Vec<_>>();
+    fn the_fragment_tables_have_no_duplicate_labels() {
+        let mut labels = SYSTEM_TRAY_TARGETS
+            .iter()
+            .chain(XAML_TARGETS.iter())
+            .map(|(label, _)| *label)
+            .collect::<Vec<_>>();
         labels.sort_unstable();
         labels.dedup();
-        assert_eq!(labels.len(), TARGETS.len());
+        assert_eq!(labels.len(), SYSTEM_TRAY_TARGETS.len() + XAML_TARGETS.len());
     }
 
     #[test]
     fn a_private_record_never_matches_a_target() {
         let private = "`winrt::SystemTray::OverflowXamlIslandManager::Show'::`1'::dtor$3";
-        let wanted = TARGETS[0].1;
+        let wanted = SYSTEM_TRAY_TARGETS[0].1;
         assert!(!private.starts_with('?'));
         assert!(!wanted.iter().all(|part| private.contains(part)));
     }
