@@ -31,6 +31,7 @@ pub mod store;
 pub mod theme;
 pub mod tool;
 pub mod tray_cache;
+pub mod tray_syms;
 pub mod units;
 
 /// Process-wide name.

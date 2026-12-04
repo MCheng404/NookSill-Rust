@@ -5950,12 +5950,23 @@ GUID + Age，按需从 `msdl.microsoft.com` 下载 PDB（缓存到 `<root>/<guid
 - 首次解析要下载 11 MB PDB 并枚举 3.6 万符号；缓存命中后实测 0.2 s。
 - 本阶段不改变任何运行时行为，收益要等下一阶段接入才有。
 
-**下一阶段（尚未实施）**
+**第二阶段（已实施）**
 
-1. Dock 启动时解析符号，把 RVA 表通过共享内存交给注入 DLL。
-2. 注入 DLL 在 `explorer.exe` 内 detour `Show` / `Measure`（需要 detour 引擎，目前只有
-   IAT patch 与窗口 subclass）。
-3. 用 vtable 校验 + XAML 成员反射读 `IconViewModel` 的 `AppFriendlyName`、tooltip 与
+1. `nooksill-detour`：x64 内联 hook（12 字节 `mov rax, imm64; jmp rax` + trampoline +
+   RIP 相对重定位 + 保守长度解码器）。未知编码直接拒绝安装，不做盲改。
+   单测在本进程内真实 hook 一个函数并还原。
+2. `nooksill-core::tray_syms::LABELS`：RVA 表的槽位顺序，两端共用，避免注入 DLL 链接
+   DbgHelp / WinHTTP。
+3. `nooksill-shm::SymsTable`（`Local\NookSillTraySyms`）：Dock 发布 RVA，注入副本只读。
+4. `nooksill_gpu::tray_syms::publish_if_enabled()`：boot 时调用，由
+   `NOOKSILL_TRAY_SYMS` 环境变量开关（默认关，首次要下 11 MB PDB）。
+5. 实测坑：WinHTTP 默认协商 TLS 1.0，符号服务器拒绝；必须显式
+   `WINHTTP_OPTION_SECURE_PROTOCOLS = TLS 1.2`。
+
+**第三阶段（尚未实施）**
+
+1. 注入 DLL 在 `explorer.exe` 内用 `nooksill-detour` 挂 `Show` / `Measure`。
+2. 用 vtable 校验 + XAML 成员反射读 `IconViewModel` 的 `AppFriendlyName`、tooltip 与
    溢出区状态。
-4. 结果写进现有托盘快照作为补充字段。**位图与回调仍由 `Shell_NotifyIconW` hook 提供**：
+3. 结果写进现有托盘快照作为补充字段。**位图与回调仍由 `Shell_NotifyIconW` hook 提供**：
    tray-overflow-list 不产出图标位图，它复用 explorer 自己的 XAML 图标元素。

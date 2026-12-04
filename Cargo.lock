@@ -821,6 +821,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nooksill-detour"
+version = "2.0.1"
+dependencies = [
+ "thiserror",
+ "windows",
+]
+
+[[package]]
 name = "nooksill-gpu"
 version = "2.0.1"
 dependencies = [
@@ -828,8 +836,10 @@ dependencies = [
  "egui-wgpu",
  "glass-backdrop",
  "nooksill-core",
+ "nooksill-detour",
  "nooksill-platform",
  "nooksill-settings",
+ "nooksill-shm",
  "nooksill-tray-syms",
  "pollster",
  "rayon",
@@ -887,6 +897,7 @@ dependencies = [
 name = "nooksill-tray-syms"
 version = "2.0.1"
 dependencies = [
+ "nooksill-core",
  "thiserror",
  "windows",
 ]

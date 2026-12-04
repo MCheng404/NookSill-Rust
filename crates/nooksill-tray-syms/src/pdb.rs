@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
+    WINHTTP_OPTION_SECURE_PROTOCOLS,
 };
 
 use crate::SymError;
@@ -141,6 +142,13 @@ fn download(path: &str) -> Result<Vec<u8>, SymError> {
         if session.is_null() {
             return Err(SymError::Network);
         }
+        // WinHTTP negotiates TLS 1.0 by default and the symbol server refuses it.
+        let protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2.to_ne_bytes();
+        let _ = WinHttpSetOption(
+            Some(session),
+            WINHTTP_OPTION_SECURE_PROTOCOLS,
+            Some(&protocols),
+        );
         let connection = WinHttpConnect(session, PCWSTR(host.as_ptr()), 443, 0);
         if connection.is_null() {
             let _ = WinHttpCloseHandle(session);

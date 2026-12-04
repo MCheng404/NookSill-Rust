@@ -6,6 +6,7 @@ members = [
     "crates/nooksill-settings",
     "crates/nooksill-gpu",
     "crates/nooksill-menu-hook",
+    "crates/nooksill-detour",
     "crates/nooksill-shm",
     "crates/nooksill-tray-syms",
 ]
@@ -20,6 +21,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 nooksill-core = { path = "crates/nooksill-core" }
 nooksill-platform = { path = "crates/nooksill-platform" }
+nooksill-detour = { path = "crates/nooksill-detour" }
 nooksill-shm = { path = "crates/nooksill-shm" }
 nooksill-tray-syms = { path = "crates/nooksill-tray-syms" }
 nooksill-settings = { path = "crates/nooksill-settings" }

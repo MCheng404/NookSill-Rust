@@ -63,6 +63,7 @@ pub mod softframe;
 #[cfg(test)]
 mod test_env;
 pub(crate) mod text;
+pub mod tray_syms;
 pub mod widgets;
 pub mod worker;
 

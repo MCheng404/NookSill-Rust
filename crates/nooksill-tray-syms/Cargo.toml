@@ -7,6 +7,7 @@ license.workspace = true
 description = "SystemTray.dll 内部符号解析：PDB 获取、缓存与 mangled 名匹配"
 
 [dependencies]
+nooksill-core.workspace = true
 thiserror.workspace = true
 windows.workspace = true
 

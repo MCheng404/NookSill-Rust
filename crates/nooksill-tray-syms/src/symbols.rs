@@ -152,6 +152,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_target_labels_match_the_shared_table_order() {
+        for (index, (label, _)) in TARGETS.iter().enumerate() {
+            assert_eq!(*label, nooksill_core::tray_syms::LABELS[index]);
+        }
+    }
+
+    #[test]
     fn every_target_has_at_least_one_fragment() {
         assert!(TARGETS.iter().all(|(_, parts)| !parts.is_empty()));
     }

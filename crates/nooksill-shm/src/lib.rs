@@ -10,6 +10,10 @@
 //! it sees the same even value before and after copying the slots. Two writers
 //! never block each other, and a torn slot is discarded by the retry.
 
+mod syms;
+
+pub use syms::{SymsReader, SymsTable, SymsWriter, SYMS_SLOTS};
+
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use nooksill_core::tray_cache::{TrayCacheEntry, MAX_TRAY_ICONS};

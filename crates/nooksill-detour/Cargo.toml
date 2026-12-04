@@ -1,0 +1,14 @@
+[package]
+name = "nooksill-detour"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "x64 内联 hook：指令长度解码、trampoline 与 RIP 相对重定位"
+
+[dependencies]
+thiserror.workspace = true
+windows.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

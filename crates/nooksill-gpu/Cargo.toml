@@ -8,6 +8,8 @@ description = "wgpu 离屏渲染 + egui 绘制 + Win32 输入/命中与分层窗
 
 [dependencies]
 nooksill-core.workspace = true
+nooksill-shm.workspace = true
+nooksill-tray-syms.workspace = true
 nooksill-platform.workspace = true
 nooksill-settings.workspace = true
 egui.workspace = true
@@ -35,4 +37,4 @@ path = "src/bin/probe.rs"
 winresource = "0.1.34"
 
 [dev-dependencies]
-nooksill-tray-syms.workspace = true
+nooksill-detour.workspace = true
