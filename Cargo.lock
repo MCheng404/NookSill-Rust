@@ -845,6 +845,7 @@ name = "nooksill-menu-hook"
 version = "2.0.1"
 dependencies = [
  "nooksill-core",
+ "nooksill-shm",
  "windows",
  "windows-core",
 ]
@@ -854,6 +855,7 @@ name = "nooksill-platform"
 version = "2.0.1"
 dependencies = [
  "nooksill-core",
+ "nooksill-shm",
  "sha2",
  "thiserror",
  "windows",
@@ -870,6 +872,14 @@ dependencies = [
  "egui",
  "egui_kittest",
  "nooksill-core",
+]
+
+[[package]]
+name = "nooksill-shm"
+version = "2.0.1"
+dependencies = [
+ "nooksill-core",
+ "windows",
 ]
 
 [[package]]

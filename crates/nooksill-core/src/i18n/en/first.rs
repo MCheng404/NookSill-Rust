@@ -257,6 +257,7 @@ pub const TEXT: &[&str] = &[
     "Downloading from {0}…",
     "Drag a separator vertically to resize the Dock",
     "Drag the line between icons to scale icon and zoom sizes together",
+    "Drag to reorder",
     "Drop apps, folders or URLs here",
     "Duplicate",
     "Each item lists its cost and can be switched off alone.",

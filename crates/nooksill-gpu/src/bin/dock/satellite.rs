@@ -122,6 +122,53 @@ pub(super) fn tick_settings(
         // Push the item list in: the settings UI holds a snapshot while the
         // source of truth stays `raw` here. Without this the items page is empty.
         sw.state.items = items.to_vec();
+        // Thumbnails for the items card. The signature keeps icon decoding out
+        // of the steady-state sync loop; a path change rebuilds the batch.
+        let sig = items
+            .iter()
+            .map(|i| format!("{}\u{1}{}\u{1}{}\n", i.name, i.icon_src, i.target))
+            .collect::<String>();
+        if sig != sw.state.item_icon_sig {
+            sw.state.item_icon_sig = sig;
+            let ctx = sw.ctx().clone();
+            sw.state.item_icons = items
+                .iter()
+                .take(80)
+                .map(|item| {
+                    use nooksill_core::item::ItemKind;
+                    let src = if item.icon_src.is_empty() {
+                        item.target.as_str()
+                    } else {
+                        item.icon_src.as_str()
+                    };
+                    let bare = matches!(
+                        item.kind,
+                        ItemKind::Separator | ItemKind::Group | ItemKind::Trash
+                    );
+                    let tex = if bare || src.is_empty() {
+                        None
+                    } else {
+                        nooksill_platform::icon::resource_icon(src, 0)
+                            .map(|b| nooksill_platform::icon::scale_to(b, 48))
+                            .map(|b| {
+                                ctx.load_texture(
+                                    format!("item:{src}"),
+                                    egui::ColorImage::from_rgba_unmultiplied(
+                                        [b.width as usize, b.height as usize],
+                                        &b.rgba,
+                                    ),
+                                    egui::TextureOptions::LINEAR,
+                                )
+                            })
+                    };
+                    nooksill_settings::LibIcon {
+                        name: item.name.clone(),
+                        path: src.to_owned(),
+                        tex,
+                    }
+                })
+                .collect();
+        }
         sw.state.extensions = nooksill_platform::hostlink::snapshot()
             .into_iter()
             .map(|info| nooksill_settings::ExtensionRow {

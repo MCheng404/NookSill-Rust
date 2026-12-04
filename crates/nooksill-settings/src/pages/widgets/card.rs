@@ -64,6 +64,29 @@ pub(crate) fn card<R>(
     note: &str,
     add: impl FnOnce(&mut Ctx<'_>, &mut Ui) -> R,
 ) -> R {
+    card_impl(ctx, ui, title, note, |_, _| {}, add)
+}
+
+/// Card with controls aligned to the far right of its title row.
+pub(crate) fn card_with_header<R>(
+    ctx: &mut Ctx<'_>,
+    ui: &mut Ui,
+    title: &str,
+    note: &str,
+    header: impl FnOnce(&mut Ctx<'_>, &mut Ui),
+    add: impl FnOnce(&mut Ctx<'_>, &mut Ui) -> R,
+) -> R {
+    card_impl(ctx, ui, title, note, header, add)
+}
+
+fn card_impl<R>(
+    ctx: &mut Ctx<'_>,
+    ui: &mut Ui,
+    title: &str,
+    note: &str,
+    header: impl FnOnce(&mut Ctx<'_>, &mut Ui),
+    add: impl FnOnce(&mut Ctx<'_>, &mut Ui) -> R,
+) -> R {
     // Magnet pull moves the whole card, controls included, because they are
     // laid out inside the offset child UI. Decay uses the height measured last
     // frame, with an estimate of 300 on the first frame.
@@ -116,7 +139,12 @@ pub(crate) fn card<R>(
                 ctx.cfg.get_i32(nooksill_core::config::Key::GLOW_STRENGTH),
             );
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).size(14.5).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(14.5).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    header(ctx, ui);
+                });
+            });
             // A card repeating the page subtitle adds noise and pushes the
             // first control down; the header already carries that sentence.
             if !note.is_empty() && note != ctx.state.page.subtitle() {

@@ -117,6 +117,9 @@ mod tests {
         // 4 is spec-guaranteed, so both kinds of device get it.
         assert_eq!(resolve_samples(4, all, false), 4);
         assert_eq!(resolve_samples(4, all, true), 4);
+        // Settings asks for 8; it needs the adapter-specific feature too.
+        assert_eq!(resolve_samples(8, all, true), 8);
+        assert_eq!(resolve_samples(8, all, false), 4);
         // Even 4 unsupported: single sample is the only option left.
         assert_eq!(resolve_samples(4, F::MULTISAMPLE_X2, false), 1);
         assert_eq!(resolve_samples(0, all, true), 1);

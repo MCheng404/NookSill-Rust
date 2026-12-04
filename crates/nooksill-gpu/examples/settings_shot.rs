@@ -16,7 +16,7 @@
 //! available update, so the popup is shown), `beta` (select the beta channel),
 //! `gradient` (gradient bar material), `mirror` (icon reflection), `fold`
 //! (live preview collapsed), `lang=zh-TW` (UI language), `lib` (icon library
-//! preview with sample tiles), `ready`
+//! preview with sample tiles), `items` (sample dock items), `grid` (icon view), `ready`
 //! (a verified download, so the install popup is shown), `progress` (a
 //! download in flight), `tall=<factor>` to stretch the window over a long page,
 //! and a bare number to scale the UI.
@@ -28,10 +28,11 @@ mod bmp;
 
 use nooksill_core::config::Config;
 use nooksill_core::config::Key;
+use nooksill_core::item::{Item, ItemKind};
 use nooksill_gpu::frame::FrameRenderer;
 use nooksill_gpu::gpu::Gpu;
 use nooksill_gpu::settings_win::{shell_with_frost, LOGICAL_SIZE};
-use nooksill_settings::{Outcome, Page, SettingsState};
+use nooksill_settings::{ItemView, LibIcon, Outcome, Page, SettingsState};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -58,6 +59,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ready = rest.iter().any(|a| a == "ready");
     let progress = rest.iter().any(|a| a == "progress");
     let lib = rest.iter().any(|a| a == "lib");
+    let items = rest.iter().any(|a| a == "items");
+    let grid = rest.iter().any(|a| a == "grid");
     // Fold the live preview into its one-quarter strip to check the wash.
     let fold = rest.iter().any(|a| a == "fold");
     // Focus is normally granted by a click, so request it from memory instead.
@@ -132,6 +135,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if ready {
         state.update.ready = true;
+    }
+    if grid {
+        state.items_view = ItemView::Grid;
+    }
+    if items {
+        state.items = vec![
+            Item::new(ItemKind::File, "记事本", r"C:\Windows\notepad.exe"),
+            Item::new(ItemKind::File, "资源管理器", r"C:\Windows\explorer.exe"),
+            Item::new(ItemKind::Separator, "", ""),
+        ];
+        let ctx = frame.ctx().clone();
+        state.item_icons = state
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| LibIcon {
+                name: item.name.clone(),
+                path: item.path.clone(),
+                tex: if i == 2 {
+                    None
+                } else {
+                    Some(
+                        ctx.load_texture(
+                            format!("sample-item-{i}"),
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [16, 16],
+                                &[
+                                    if i == 0 { 72 } else { 232 },
+                                    if i == 0 { 133 } else { 118 },
+                                    if i == 0 { 232 } else { 92 },
+                                    255,
+                                ]
+                                .repeat(256),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        ),
+                    )
+                },
+            })
+            .collect();
     }
     if lib {
         state.icon_dir = r"C:\icons".to_owned();

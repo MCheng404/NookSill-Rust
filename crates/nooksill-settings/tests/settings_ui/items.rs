@@ -166,3 +166,179 @@ fn 条目页分组子项排序只发命令() {
     );
     assert_eq!(h.state().ui.items[0].kids[0].name, "A", "UI 层不能自己排序");
 }
+
+/// The list mirrors bar order: no dead arrows at either end, and the visible
+/// down arrow on the first row moves that row toward the bar's right end.
+#[test]
+fn 条目顺序按钮按边界出现() {
+    use nooksill_core::item::{Item, ItemKind};
+
+    let mut h = new_harness();
+    h.state_mut().ui.items = (0..3)
+        .map(|i| Item::new(ItemKind::File, format!("工具{i}"), format!(r"C:\{i}.exe")))
+        .collect();
+    h.state_mut().ui.page = Page::Items;
+    h.run();
+
+    assert_eq!(h.query_all_by_label("↑").count(), 2, "首行没有上移");
+    assert_eq!(h.query_all_by_label("↓").count(), 2, "末行没有下移");
+
+    h.query_all_by_label("↓").next().unwrap().click();
+    h.run();
+    assert!(
+        h.state()
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::MoveItem(0, 1))),
+        "第一行下移应携带索引 0"
+    );
+}
+
+/// Clicking the item name opens the same edit form as the Edit button.
+#[test]
+fn 点击条目名称直接编辑() {
+    use nooksill_core::item::{Item, ItemKind};
+
+    let mut h = new_harness();
+    h.state_mut().ui.items = vec![Item::new(
+        ItemKind::File,
+        "记事本",
+        r"C:\Windows\notepad.exe",
+    )];
+    h.state_mut().ui.page = Page::Items;
+    h.run();
+
+    h.get_by_label("记事本").click();
+    h.run();
+    assert_eq!(h.state().ui.editing, Some(0));
+    assert_eq!(h.query_all_by_label("名称").count(), 1, "编辑表单应展开");
+    assert_eq!(
+        h.query_all_by_label("位置").count(),
+        1,
+        "编辑表单应有顺序输入"
+    );
+}
+
+/// The view switch changes layout without touching the item snapshot.
+#[test]
+fn 条目视图按模式显示拖拽把手() {
+    use nooksill_core::item::{Item, ItemKind};
+
+    let mut h = new_harness();
+    h.state_mut().ui.items = (0..2)
+        .map(|i| Item::new(ItemKind::File, format!("工具{i}"), format!(r"C:\{i}.exe")))
+        .collect();
+    h.state_mut().ui.page = Page::Items;
+    h.run();
+
+    assert_eq!(h.state().ui.items_view, nooksill_settings::ItemView::List);
+    assert_eq!(h.query_all_by_label("⋮⋮").count(), 2);
+    let toggle_top = h
+        .get_by_role_and_label(egui::Role::Button, "列表")
+        .rect()
+        .top();
+    let grip_top = h.query_all_by_label("⋮⋮").next().unwrap().rect().top();
+    assert!(toggle_top < grip_top, "视图开关应在标题行，不占条目区");
+
+    h.get_by_role_and_label(egui::Role::Button, "图标").click();
+    h.run();
+    assert_eq!(h.state().ui.items_view, nooksill_settings::ItemView::Grid);
+    assert_eq!(h.query_all_by_label("⋮⋮").count(), 0, "图标视图不该有把手");
+    let cell = h.get_by_label("工具0").rect();
+    assert!(
+        (cell.width() - cell.height()).abs() < 0.01,
+        "格子要保持正方形"
+    );
+    assert!((96.0..=132.0).contains(&cell.width()), "格子宽度应自适应");
+
+    h.get_by_role_and_label(egui::Role::Button, "列表").click();
+    h.run();
+    assert_eq!(h.state().ui.items_view, nooksill_settings::ItemView::List);
+}
+
+/// Dragging the first grip onto the second row emits one MoveItem command.
+#[test]
+fn 拖动把手可以排序条目() {
+    use egui::{Event, PointerButton};
+    use nooksill_core::item::{Item, ItemKind};
+
+    let mut h = new_harness();
+    h.state_mut().ui.items = (0..3)
+        .map(|i| Item::new(ItemKind::File, format!("工具{i}"), format!(r"C:\{i}.exe")))
+        .collect();
+    h.state_mut().ui.page = Page::Items;
+    h.run();
+
+    let grips: Vec<_> = h.query_all_by_label("⋮⋮").collect();
+    let from = grips[0].rect().center();
+    let to = grips[1].rect().center();
+    h.input_mut().events.push(Event::PointerButton {
+        pos: from,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+    h.input_mut().events.push(Event::PointerMoved(to));
+    h.run();
+    h.input_mut().events.push(Event::PointerButton {
+        pos: to,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+
+    assert!(
+        h.state()
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::MoveItem(0, 1))),
+        "拖到第二行应发 MoveItem(0, 1): {:?}",
+        h.state().commands
+    );
+}
+
+/// Icon view has no grip: dragging anywhere inside a square cell reorders.
+#[test]
+fn 图标视图整格可拖动() {
+    use egui::{Event, PointerButton};
+    use nooksill_core::item::{Item, ItemKind};
+
+    let mut h = new_harness();
+    h.state_mut().ui.items = (0..3)
+        .map(|i| Item::new(ItemKind::File, format!("工具{i}"), format!(r"C:\{i}.exe")))
+        .collect();
+    h.state_mut().ui.page = Page::Items;
+    h.run();
+    h.get_by_role_and_label(egui::Role::Button, "图标").click();
+    h.run();
+
+    let from = h.get_by_label("工具0").rect().center();
+    let to = h.get_by_label("工具1").rect().center();
+    h.input_mut().events.push(Event::PointerButton {
+        pos: from,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+    h.input_mut().events.push(Event::PointerMoved(to));
+    h.run();
+    h.input_mut().events.push(Event::PointerButton {
+        pos: to,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+
+    assert!(
+        h.state()
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::MoveItem(0, 1))),
+        "整格拖动应发 MoveItem(0, 1): {:?}",
+        h.state().commands
+    );
+}

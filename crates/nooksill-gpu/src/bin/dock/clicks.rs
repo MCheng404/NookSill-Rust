@@ -270,6 +270,10 @@ impl App {
             1 => true,
             _ => self.dock.cfg.dock_is_dark(theme::is_dark()),
         };
+        nooksill_gpu::menu_hook::sync_background(
+            if dark { 0x0021262B } else { 0x00F4F6F8 },
+            self.hwnd,
+        );
         show_menu(
             &self.gpu()?,
             &mut self.menu_slot,

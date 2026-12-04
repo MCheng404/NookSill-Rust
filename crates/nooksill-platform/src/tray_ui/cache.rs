@@ -2,8 +2,10 @@
 
 use nooksill_core::i18n::t;
 use nooksill_core::tray_cache::{TrayCache, TrayCacheEntry};
+use nooksill_shm::Reader;
 use std::path::Path;
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WIN32_ERROR};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, WIN32_ERROR};
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 use super::{TrayUiError, TrayUiIcon};
 use crate::icon;
@@ -11,12 +13,11 @@ use crate::IconBitmap;
 
 /// Build the panel snapshot from registered notification icons.
 pub fn enumerate() -> Result<Vec<TrayUiIcon>, TrayUiError> {
-    let cache = TrayCache::read();
+    let entries = snapshot();
     let self_pid = std::process::id();
-    let live: Vec<_> = cache
-        .entries
+    let live: Vec<_> = entries
         .iter()
-        .filter(|e| usable(e, self_pid) && (e.pid == 0 || valid(e)))
+        .filter(|e| usable(e, self_pid) && (e.pid == 0 || valid(e)) && owner_alive(e))
         .collect();
     let icons = sorted(&live)
         .into_iter()
@@ -27,6 +28,18 @@ pub fn enumerate() -> Result<Vec<TrayUiIcon>, TrayUiError> {
         return Err(TrayUiError::Empty);
     }
     Ok(icons)
+}
+
+/// The shared mapping first; the file snapshot only covers a hook that still
+/// writes the old format.
+fn snapshot() -> Vec<TrayCacheEntry> {
+    Reader::open().map_or_else(|| TrayCache::read().entries, |reader| reader.snapshot())
+}
+
+/// A destroyed owner window keeps a dead registration visible; `IsWindow` rejects it.
+fn owner_alive(entry: &TrayCacheEntry) -> bool {
+    entry.owner_hwnd != 0
+        && unsafe { IsWindow(Some(HWND(entry.owner_hwnd as *mut core::ffi::c_void))) }.as_bool()
 }
 
 /// Shell-owned registrations are the notification area's own indicators.
@@ -41,10 +54,13 @@ fn sorted<'a>(entries: &[&'a TrayCacheEntry]) -> Vec<&'a TrayCacheEntry> {
     out
 }
 
-/// Current cache sequence, used to schedule automatic panel refreshes.
+/// Current snapshot sequence, used to schedule automatic panel refreshes.
 #[must_use]
 pub fn sequence() -> u64 {
-    TrayCache::read_sequence().unwrap_or(0)
+    Reader::open().map_or_else(
+        || TrayCache::read_sequence().unwrap_or(0),
+        |reader| reader.sequence(),
+    )
 }
 
 fn usable(entry: &TrayCacheEntry, self_pid: u32) -> bool {
@@ -145,10 +161,16 @@ fn app_id_of(owner: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nooksill_core::tray_cache::MAX_TRAY_ICONS;
 
     #[test]
-    fn zero_sequence_when_no_cache() {
-        assert_eq!(sequence(), TrayCache::read_sequence().unwrap_or(0));
+    fn the_snapshot_never_exceeds_the_slot_count() {
+        assert!(snapshot().len() <= MAX_TRAY_ICONS);
+    }
+
+    #[test]
+    fn the_sequence_is_readable_with_or_without_a_mapping() {
+        let _ = sequence();
     }
 
     #[test]
@@ -234,5 +256,18 @@ mod tests {
         assert!(process_live(true, true, 259, WIN32_ERROR(0)));
         assert!(!process_live(true, true, 0, WIN32_ERROR(0)));
         assert!(!process_live(true, false, 259, WIN32_ERROR(0)));
+    }
+
+    #[test]
+    fn a_destroyed_owner_window_is_dropped() {
+        let mut entry = TrayCacheEntry {
+            used: 1,
+            pid: 1,
+            owner_hwnd: 0,
+            ..TrayCacheEntry::default()
+        };
+        assert!(!owner_alive(&entry));
+        entry.owner_hwnd = 0xDEAD_BEEF;
+        assert!(!owner_alive(&entry));
     }
 }

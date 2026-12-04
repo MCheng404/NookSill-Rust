@@ -14,6 +14,8 @@ mod general;
 mod icons;
 mod interaction;
 mod items;
+mod items_form;
+mod items_layout;
 mod library;
 mod nav;
 mod options;
@@ -27,6 +29,7 @@ mod search;
 mod update;
 mod view;
 mod widgets;
+pub use widgets::disable_label_selection;
 
 use self::extensions::{ExtensionRow, PluginRow};
 use egui::Ui;
@@ -34,7 +37,7 @@ use nooksill_core::config::{Config, Key};
 use nooksill_core::item::Item;
 
 pub use nav::{NavGroup, NavItem};
-pub use view::{ItemEdit, LibIcon, UpdateView};
+pub use view::{ItemDrag, ItemDragFx, ItemEdit, ItemView, LibIcon, UpdateView};
 pub(crate) use widgets::Ctx;
 pub use widgets::{Modal, ModalAction};
 
@@ -206,6 +209,16 @@ pub struct SettingsState {
     pub icon_dir: String,
     /// Preview rows: one per item, filled by the host after a scan.
     pub icon_library: Vec<LibIcon>,
+    /// Decoded thumbnails of the actual dock items, keyed by item name.
+    pub item_icons: Vec<LibIcon>,
+    /// Signature of the item snapshot behind `item_icons`.
+    pub item_icon_sig: String,
+    /// Items card layout chosen by the view toggle.
+    pub items_view: ItemView,
+    /// Pointer reorder in progress on the items card.
+    pub item_drag: Option<ItemDrag>,
+    /// Brief landing highlight after a drop.
+    pub item_drag_fx: Option<ItemDragFx>,
     /// Top bar search text; when non-empty only matching nav labels are shown.
     pub nav_filter: String,
     /// Keyboard cursor in the current navigation column; `None` after a
@@ -358,6 +371,11 @@ impl Default for SettingsState {
             plugins: Vec::new(),
             icon_dir: String::new(),
             icon_library: Vec::new(),
+            item_icons: Vec::new(),
+            item_icon_sig: String::new(),
+            items_view: ItemView::List,
+            item_drag: None,
+            item_drag_fx: None,
             row_bands: Vec::new(),
             items: Vec::new(),
             editing: None,
@@ -452,18 +470,6 @@ pub type GlassHook<'a> = Option<&'a dyn Fn(&egui::Painter, egui::Rect, f32)>;
 ///
 /// `glass` puts the host's blurred backdrop under each card; `None` (offscreen
 /// shots, tests) keeps the plain card fill.
-/// Keeps settings copy read-only for both themes and every frame.
-///
-/// `set_theme` can restore the default style, so this runs unconditionally
-/// before any text is drawn, including the shell's brand and status line.
-/// `TextEdit` keeps its own selection, so search and editors still work.
-pub fn disable_label_selection(ctx: &egui::Context) {
-    ctx.all_styles_mut(|s| {
-        s.interaction.selectable_labels = false;
-        s.interaction.multi_widget_text_select = false;
-    });
-}
-
 pub fn settings_ui(
     ui: &mut Ui,
     cfg: &mut Config,
@@ -472,7 +478,7 @@ pub fn settings_ui(
 ) -> Outcome {
     let mut out = Outcome::default();
     disable_label_selection(ui.ctx());
-    normalize_nav(state);
+    nav::normalize_nav(state);
     update::maybe_prompt(state, cfg);
     update::maybe_ready_prompt(state, cfg);
     {
@@ -583,17 +589,4 @@ pub fn settings_ui(
         widgets::render_modal(ui, ctx.cfg, ctx.state, ctx.out);
     }
     out
-}
-
-/// Re-derive the primary entry only when page and highlight disagree.
-/// A return keeps them in step, so the group is not reopened.
-fn normalize_nav(state: &mut SettingsState) {
-    let in_sync = match state.sub {
-        Some(g) => g.tabs().contains(&state.page),
-        None => state.primary.owns(state.page),
-    };
-    if !in_sync {
-        state.primary = NavItem::for_page(state.page);
-        state.sub = NavGroup::containing(state.page);
-    }
 }

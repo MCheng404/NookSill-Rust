@@ -1,0 +1,14 @@
+[package]
+name = "nooksill-shm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "跨进程托盘图标快照：命名共享内存布局与 seqlock 读写"
+
+[dependencies]
+nooksill-core.workspace = true
+windows.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

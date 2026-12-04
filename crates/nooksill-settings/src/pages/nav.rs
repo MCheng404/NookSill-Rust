@@ -4,7 +4,7 @@
 //! page enum still names the content shown on the right, so a page keeps one
 //! renderer no matter how it was reached.
 
-use super::Page;
+use super::{Page, SettingsState};
 
 /// A primary entry that owns a set of content pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,5 +138,18 @@ impl NavItem {
             NavItem::Page(p) => p == page,
             NavItem::Group(g) => g.tabs().contains(&page),
         }
+    }
+}
+
+/// Re-derive the primary entry only when page and highlight disagree.
+/// A return keeps them in step, so the group is not reopened.
+pub(super) fn normalize_nav(state: &mut SettingsState) {
+    let in_sync = match state.sub {
+        Some(g) => g.tabs().contains(&state.page),
+        None => state.primary.owns(state.page),
+    };
+    if !in_sync {
+        state.primary = NavItem::for_page(state.page);
+        state.sub = NavGroup::containing(state.page);
     }
 }

@@ -17,6 +17,21 @@ impl FrameRenderer {
         height: u32,
         pixels_per_point: f32,
     ) -> Result<Self, GpuError> {
+        Self::new_with_min_samples(gpu, width, height, pixels_per_point, 0)
+    }
+
+    /// Same as [`Self::new`], but never drops below `min_samples`.
+    ///
+    /// Settings is text-heavy and mostly static; 4x MSAA is cheap there and
+    /// keeps rounded corners and icons from stair-stepping even when the dock
+    /// itself was configured to save memory with 1x/2x.
+    pub fn new_with_min_samples(
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        pixels_per_point: f32,
+        min_samples: u32,
+    ) -> Result<Self, GpuError> {
         // Large windows use 2x: at high pixel density the extra samples cost
         // tens of MB without visible gain. Config can force 1/2/4.
         let flags = gpu
@@ -28,7 +43,8 @@ impl FrameRenderer {
             .features()
             .contains(egui_wgpu::wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
         let area = u64::from(width) * u64::from(height);
-        let wanted = crate::perf::auto_msaa_samples(area, crate::gpu::msaa_preference());
+        let wanted =
+            crate::perf::auto_msaa_samples(area, crate::gpu::msaa_preference()).max(min_samples);
         let samples = crate::perf::resolve_samples(wanted, flags, adapter_specific);
 
         let ctx = egui::Context::default();

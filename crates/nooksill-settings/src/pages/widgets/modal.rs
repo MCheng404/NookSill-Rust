@@ -237,13 +237,19 @@ pub(crate) fn render_modal(
         let p = ui.painter();
         let c = x.center();
         let d = 4.5;
-        let s = Stroke::new(1.5, ui.visuals().weak_text_color());
-        p.line_segment(
-            [egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)],
+        let s = ui.visuals().weak_text_color();
+        diag_line(
+            p,
+            egui::pos2(c.x - d, c.y - d),
+            egui::pos2(c.x + d, c.y + d),
+            1.5,
             s,
         );
-        p.line_segment(
-            [egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)],
+        diag_line(
+            p,
+            egui::pos2(c.x + d, c.y - d),
+            egui::pos2(c.x - d, c.y + d),
+            1.5,
             s,
         );
         close.widget_info(|| {
@@ -293,4 +299,16 @@ fn soften(painter: &egui::Painter, rect: Rect, dark: bool) {
         CornerRadius::same(20),
         Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 6 } else { 18 }),
     );
+}
+
+/// Antialiased diagonal stroke: `line_segment` has no feathering, so a thin
+/// filled quad avoids the stair-step on the close glyph.
+fn diag_line(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, width: f32, color: egui::Color32) {
+    let d = b - a;
+    let n = egui::vec2(-d.y, d.x).normalized() * (width * 0.5);
+    p.add(egui::Shape::convex_polygon(
+        vec![a + n, b + n, b - n, a - n],
+        color,
+        Stroke::NONE,
+    ));
 }

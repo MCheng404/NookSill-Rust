@@ -65,6 +65,15 @@ pub(crate) fn button(ctx: &mut Ctx<'_>, ui: &mut Ui, label: &str, cmd: Command) 
 /// List rows need the command to carry an index, which is unknown when the
 /// button would have to be built for [`button`].
 pub(crate) fn small_button(ui: &mut Ui, label: &str, tip: &str) -> bool {
+    small_control(ui, label, tip, None)
+}
+
+/// Same control as `small_button`, drawn with the active accent when selected.
+pub(crate) fn small_toggle(ui: &mut Ui, label: &str, tip: &str, active: bool) -> bool {
+    small_control(ui, label, tip, Some(active))
+}
+
+fn small_control(ui: &mut Ui, label: &str, tip: &str, active: Option<bool>) -> bool {
     let font = FontId::new(
         ui.style().text_styles[&egui::TextStyle::Body].size,
         egui::FontFamily::Proportional,
@@ -74,7 +83,10 @@ pub(crate) fn small_button(ui: &mut Ui, label: &str, tip: &str) -> bool {
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let size = egui::vec2((galley.size().x + 22.0).max(38.0), 26.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::CLICK);
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label));
+    match active {
+        Some(on) => resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, on, label)),
+        None => resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label)),
+    }
     if !tip.is_empty() {
         resp = resp.on_hover_text(tip);
     }
@@ -88,6 +100,14 @@ pub(crate) fn small_button(ui: &mut Ui, label: &str, tip: &str) -> bool {
     let vis = ui.visuals();
     ui.painter()
         .rect_filled(rect, CornerRadius::same(8), field_bg(ui));
+    if active == Some(true) {
+        let accent = vis.selection.bg_fill;
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(8),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 54),
+        );
+    }
     if resp.is_pointer_button_down_on() || resp.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(8), hover(ui));
@@ -105,7 +125,11 @@ pub(crate) fn small_button(ui: &mut Ui, label: &str, tip: &str) -> bool {
             .align_size_within_rect(galley.size(), rect)
             .min,
         galley,
-        vis.text_color(),
+        if active == Some(true) {
+            vis.strong_text_color()
+        } else {
+            vis.text_color()
+        },
     );
     activated
 }

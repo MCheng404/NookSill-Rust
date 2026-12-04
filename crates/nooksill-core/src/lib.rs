@@ -13,6 +13,7 @@ pub mod config;
 pub mod control;
 pub mod folder;
 pub mod group;
+pub mod hook_trust;
 pub mod hotkey;
 pub mod i18n;
 pub mod icon;

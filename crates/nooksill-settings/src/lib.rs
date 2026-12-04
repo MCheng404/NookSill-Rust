@@ -9,8 +9,9 @@ pub mod text_field;
 
 pub use pages::extensions::{ExtensionRow, PluginRow};
 pub use pages::{
-    disable_label_selection, settings_ui, Command, ItemEdit, LibIcon, Modal, ModalAction, NavGroup,
-    NavItem, NavPill, NavWipe, Outcome, Page, SettingsState, UpdateView,
+    disable_label_selection, settings_ui, Command, ItemDrag, ItemDragFx, ItemEdit, ItemView,
+    LibIcon, Modal, ModalAction, NavGroup, NavItem, NavPill, NavWipe, Outcome, Page, SettingsState,
+    UpdateView,
 };
 
 /// Left navigation width in logical pixels, fixed regardless of label text.

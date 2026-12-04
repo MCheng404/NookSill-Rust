@@ -243,7 +243,8 @@ impl TrayCache {
             .truncate(true)
             .open(&temp)?;
         file.write_all(&bytes)?;
-        file.sync_all()?;
+        // No fsync: the snapshot is derived data that the next registration
+        // rewrites anyway, and this write runs on other apps' UI threads.
         fs::rename(temp, path)
     }
 

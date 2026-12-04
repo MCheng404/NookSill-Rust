@@ -6,6 +6,7 @@ members = [
     "crates/nooksill-settings",
     "crates/nooksill-gpu",
     "crates/nooksill-menu-hook",
+    "crates/nooksill-shm",
 ]
 
 [workspace.package]
@@ -18,6 +19,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 nooksill-core = { path = "crates/nooksill-core" }
 nooksill-platform = { path = "crates/nooksill-platform" }
+nooksill-shm = { path = "crates/nooksill-shm" }
 nooksill-settings = { path = "crates/nooksill-settings" }
 
 # eframe owns the message loop. This app needs Win32 trampolines, hotkeys,

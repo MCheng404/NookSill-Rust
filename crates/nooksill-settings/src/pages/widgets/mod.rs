@@ -22,8 +22,8 @@ mod toggle;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use button::{button, small_button};
-pub(crate) use card::card;
+pub(crate) use button::{button, small_button, small_toggle};
+pub(crate) use card::{card, card_with_header};
 pub(crate) use combo::combo;
 pub(crate) use modal::render_modal;
 pub use modal::{Modal, ModalAction};
@@ -162,6 +162,18 @@ pub(crate) struct Ctx<'a> {
     /// Puts the host's blurred backdrop under a card rect; `None` keeps the
     /// plain card fill. See [`super::GlassHook`].
     pub(crate) glass: super::GlassHook<'a>,
+}
+
+/// Keeps settings copy read-only for both themes and every frame.
+///
+/// `set_theme` can restore the default style, so this runs unconditionally
+/// before any text is drawn, including the shell's brand and status line.
+/// `TextEdit` keeps its own selection, so search and editors still work.
+pub fn disable_label_selection(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        s.interaction.selectable_labels = false;
+        s.interaction.multi_widget_text_select = false;
+    });
 }
 
 /// Page header: title plus a one-line description.

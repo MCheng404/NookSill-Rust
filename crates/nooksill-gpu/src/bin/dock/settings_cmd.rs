@@ -152,6 +152,9 @@ impl App {
             Command::ExtractKid(group, kid) => {
                 match group::extract_kid(&mut self.raw, group, kid) {
                     Ok(_) => {
+                        // The group icon tiles its children; dropping a kid
+                        // changes the mosaic, so refetch that slot.
+                        self.dock.clear_icon(group);
                         self.apply_item_change();
                         self.status(nooksill_core::i18n::t("Moved out of group"));
                     }
@@ -165,6 +168,9 @@ impl App {
             Command::DissolveGroup(index) => {
                 match group::dissolve_item(&mut self.raw, index) {
                     Ok(_) => {
+                        // The first child now owns this slot; the group's
+                        // tiled icon would otherwise stick to it.
+                        self.dock.clear_icon(index);
                         self.apply_item_change();
                         self.status(nooksill_core::i18n::t(
                             "Group dissolved; children returned to the bar",

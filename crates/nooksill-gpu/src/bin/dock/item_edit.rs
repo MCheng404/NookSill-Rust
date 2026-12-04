@@ -54,6 +54,9 @@ impl App {
                         }
                         Ok(()) => {
                             let _ = group::add_kid(&mut self.raw[g], item);
+                            // The group icon tiles its children, so a new
+                            // member needs a refetch like a drop does.
+                            self.dock.clear_icon(g);
                         }
                     }
                 }

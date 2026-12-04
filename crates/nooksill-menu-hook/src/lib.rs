@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::core::{BOOL, PCWSTR};
@@ -22,13 +23,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WH_GETMESSAGE, WNDPROC,
 };
 
-const MENU_CLASS: &str = "#32768";
 const DLL_PROCESS_DETACH: u32 = 0;
 const DLL_PROCESS_ATTACH: u32 = 1;
 const PROBE_MAGIC: u32 = 0x4E4F4F4B;
 const PROBE_VERSION: u32 = 1;
 const CAP_MENU: u32 = 1;
 const CAP_NOTIFY: u32 = 2;
+const WM_ERASEBKGND: u32 = 0x0014;
+const WM_PRINTCLIENT: u32 = 0x0318;
+const WM_NCDESTROY: u32 = 0x0082;
+// "#32768" as UTF-16; comparing wide units avoids a per-message allocation.
+const MENU_CLASS_W: [u16; 6] = [0x23, 0x33, 0x32, 0x37, 0x36, 0x38];
 
 /// ABI shared with the Dock loader; fields are appended only with a version bump.
 #[repr(C)]
@@ -41,12 +46,15 @@ pub struct HookProbe {
 }
 
 mod notify;
+mod tone;
 
 static MODULE: OnceLock<isize> = OnceLock::new();
-static HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-static BG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0021262B);
+static HOOK: AtomicIsize = AtomicIsize::new(0);
 static ORIGINALS: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
 static PIN: OnceLock<usize> = OnceLock::new();
+// Most messages repeat the same non-menu window; skip the lock and the probe.
+static LAST_PLAIN: AtomicIsize = AtomicIsize::new(0);
+static TICKS: AtomicU32 = AtomicU32::new(0);
 
 /// DLL entry point. Keep it allocation-free and lock-free.
 #[no_mangle]
@@ -73,9 +81,7 @@ pub extern "system" fn probe() -> HookProbe {
 /// Whether the calling process already installed the global hook.
 #[no_mangle]
 pub extern "system" fn status() -> BOOL {
-    BOOL(i32::from(
-        HOOK.load(std::sync::atomic::Ordering::Relaxed) != 0,
-    ))
+    BOOL(i32::from(HOOK.load(Ordering::Relaxed) != 0))
 }
 
 /// Install the global message hook. `bg` is a GDI `COLORREF` (`0x00BBGGRR`).
@@ -86,9 +92,10 @@ pub extern "system" fn status() -> BOOL {
 /// until [`uninstall`] is called or the installer process exits.
 #[no_mangle]
 pub unsafe extern "system" fn install(bg: u32, dock: isize) -> BOOL {
-    BG.store(bg, std::sync::atomic::Ordering::Relaxed);
-    notify::set_dock(dock);
-    if HOOK.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+    // The injected copies read these from the mapping; this process is the
+    // only one that ever runs `install`.
+    tone::publish(bg, dock);
+    if HOOK.load(Ordering::Relaxed) != 0 {
         return BOOL(1);
     }
     let Some(module) = MODULE.get().copied() else {
@@ -106,7 +113,7 @@ pub unsafe extern "system" fn install(bg: u32, dock: isize) -> BOOL {
         )
     } {
         Ok(handle) => {
-            HOOK.store(handle.0 as isize, std::sync::atomic::Ordering::Relaxed);
+            HOOK.store(handle.0 as isize, Ordering::Relaxed);
             // Apps that registered icons before injection only re-register on
             // this documented broadcast; without it the panel starts empty.
             notify::nudge_registrations();
@@ -123,7 +130,7 @@ pub unsafe extern "system" fn install(bg: u32, dock: isize) -> BOOL {
 /// Call once from the installer process while no hook callback is active.
 #[no_mangle]
 pub unsafe extern "system" fn uninstall() -> BOOL {
-    let old = HOOK.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let old = HOOK.swap(0, Ordering::Relaxed);
     if old == 0 {
         return BOOL(1);
     }
@@ -154,8 +161,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     // Each injected process takes its own reference before any patch is made.
     pin_self();
     // Windows loads this DLL into each GUI process before calling the hook.
-    // Re-check imports so modules loaded later are patched too.
-    notify::refresh_modules();
+    // Re-check imports so modules loaded later are patched too; the first
+    // message must probe, later ones only every 32nd to keep the path cheap.
+    if TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(32) {
+        notify::refresh_modules();
+    }
     if code >= 0 && lparam.0 != 0 {
         // SAFETY: GetMessage hooks receive a writable MSG pointer.
         let msg = &*(lparam.0 as *const MSG);
@@ -168,16 +178,16 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 }
 
 fn subclass_if_menu(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    if LAST_PLAIN.load(Ordering::Relaxed) == key {
+        return;
+    }
     let mut buf = [0_u16; 32];
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
-    if len == 0 {
+    if len <= 0 || buf[..len as usize] != MENU_CLASS_W {
+        LAST_PLAIN.store(key, Ordering::Relaxed);
         return;
     }
-    let class = String::from_utf16_lossy(&buf[..len as usize]);
-    if class != MENU_CLASS {
-        return;
-    }
-    let key = hwnd.0 as isize;
     let originals = ORIGINALS.get_or_init(|| Mutex::new(HashMap::new()));
     let Ok(mut map) = originals.lock() else {
         return;
@@ -204,30 +214,35 @@ unsafe extern "system" fn menu_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == 0x0014 {
+    if msg == WM_ERASEBKGND {
         paint(hwnd, HDC(wparam.0 as *mut c_void));
         return LRESULT(1);
     }
-    if msg == 0x0318 {
+    if msg == WM_PRINTCLIENT {
         paint(hwnd, HDC(wparam.0 as *mut c_void));
     }
     let key = hwnd.0 as isize;
     let old = ORIGINALS
         .get()
         .and_then(|m| m.lock().ok())
-        .and_then(|m| m.get(&key).copied())
-        .unwrap_or(0);
-    if msg == 0x0082 {
+        .and_then(|m| m.get(&key).copied());
+    if msg == WM_NCDESTROY {
+        if let Some(previous) = old {
+            // SAFETY: `previous` was read from this window's GWLP_WNDPROC.
+            unsafe {
+                let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous);
+            }
+        }
         if let Some(mut map) = ORIGINALS.get().and_then(|m| m.lock().ok()) {
             map.remove(&key);
         }
     }
-    if old == 0 {
+    let Some(previous) = old else {
         return LRESULT(0);
-    }
-    // SAFETY: `old` was read from GWLP_WNDPROC of this live window.
+    };
+    // SAFETY: `previous` was read from GWLP_WNDPROC of this live window.
     unsafe {
-        let proc: WNDPROC = std::mem::transmute(old);
+        let proc: WNDPROC = std::mem::transmute(previous);
         CallWindowProcW(proc, hwnd, msg, wparam, lparam)
     }
 }
@@ -237,7 +252,7 @@ fn paint(hwnd: HWND, target: HDC) {
     if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
         return;
     }
-    let bg = BG.load(std::sync::atomic::Ordering::Relaxed);
+    let bg = tone::background();
     // SAFETY: the brush is created, used for one fill, then deleted.
     unsafe {
         let brush = CreateSolidBrush(COLORREF(bg));

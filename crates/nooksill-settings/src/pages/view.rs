@@ -1,5 +1,27 @@
 //! Plain data views shared by settings pages and the host commands.
 
+/// How the Dock items card lays out its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemView {
+    #[default]
+    List,
+    Grid,
+}
+
+/// In-progress pointer reorder on the items card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemDrag {
+    pub from: usize,
+    pub to: usize,
+}
+
+/// Landing highlight after a reorder, with the frame time it started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemDragFx {
+    pub to: usize,
+    pub started: f32,
+}
+
 /// Editable fields of an item; name, path and arguments are applied together.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ItemEdit {

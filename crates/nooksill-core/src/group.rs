@@ -109,6 +109,9 @@ pub fn merge_item(items: &mut Vec<Item>, src: usize, dst: usize) -> Result<(), G
     if items[src].kind == ItemKind::Group {
         return Err(GroupError::Nested);
     }
+    // Validate before removing: `add_kid` consumes the item, so a full or
+    // otherwise rejected merge must leave the source on the bar.
+    can_add_kid(&items[dst], &items[src])?;
     let item = items.remove(src);
     // Removing `src` before `dst` shifts the target down by one.
     let dst = if src < dst { dst - 1 } else { dst };
@@ -278,6 +281,19 @@ mod tests {
         let mut items = vec![new_group("外"), new_group("内")];
         assert_eq!(merge_item(&mut items, 1, 0), Err(GroupError::Nested));
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn full_group_rejects_merge_without_losing_the_item() {
+        let mut g = new_group("工具");
+        for n in 0..MAX_KIDS {
+            add_kid(&mut g, file(&format!("kid{n}"))).unwrap();
+        }
+        let mut items = vec![file("保留"), g];
+        assert_eq!(merge_item(&mut items, 0, 1), Err(GroupError::Full));
+        assert_eq!(items.len(), 2, "失败的合并不能吃掉源条目");
+        assert_eq!(items[0].name, "保留");
+        assert_eq!(kid_count(&items[1]), MAX_KIDS);
     }
 
     #[test]

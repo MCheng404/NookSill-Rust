@@ -1,13 +1,12 @@
 //! Interception of `Shell_NotifyIconW`, the only source of tray icon pixels.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use nooksill_core::tray_cache::{
-    TrayCache, TrayCacheEntry, MAX_TRAY_ICONS, TRAY_CACHE_MUTEX, TRAY_ICON_SIZE,
-};
+use nooksill_core::tray_cache::{TrayCacheEntry, MAX_TRAY_ICONS, TRAY_ICON_SIZE};
+use nooksill_shm::Writer;
 use windows::core::{s, w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HGDIOBJ,
@@ -17,50 +16,34 @@ use windows::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
 use windows::Win32::System::ProcessStatus::EnumProcessModules;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::SystemServices::IMAGE_ORDINAL_FLAG64;
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, ReleaseMutex, WaitForSingleObject,
-    INFINITE,
-};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::Shell::{
     NIF_GUID, NIF_ICON, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, DI_IMAGE,
+    DrawIconEx, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, DI_IMAGE,
     HWND_BROADCAST, SMTO_ABORTIFHUNG,
 };
 
+use crate::tone;
+
 type NotifyFn = unsafe extern "system" fn(u32, *const NOTIFYICONDATAW) -> BOOL;
+type Pixels = [u8; TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4];
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-static DOCK: AtomicIsize = AtomicIsize::new(0);
 static LAST_PATCH: AtomicU64 = AtomicU64::new(0);
 
 /// Re-enumeration interval; module loads are rare, so once a second is enough.
 const REPATCH_MS: u64 = 1000;
+/// Same value as `worker::WM_APP_WAKE`; it only has to wake the Dock loop.
+const WM_TRAY_CHANGED: u32 = 0x0801;
 
-/// Owns the cross-process cache mutex until the end of the write scope.
-struct CacheLock(HANDLE);
-
-impl CacheLock {
-    fn acquire(name: &[u16]) -> Option<Self> {
-        // SAFETY: `name` is NUL terminated and lives through the call.
-        let mutex = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.ok()?;
-        // SAFETY: the handle stays valid until `Drop`.
-        unsafe {
-            let _ = WaitForSingleObject(mutex, INFINITE);
-        }
-        Some(Self(mutex))
-    }
-}
-
-impl Drop for CacheLock {
-    fn drop(&mut self) {
-        // SAFETY: the handle was acquired in `acquire` and closed once here.
-        unsafe {
-            let _ = ReleaseMutex(self.0);
-            let _ = CloseHandle(self.0);
-        }
-    }
+/// Identity of one registration inside the shared snapshot.
+struct SlotKey {
+    hwnd: u64,
+    id: u32,
+    guid: Option<[u8; 16]>,
+    pid: u32,
 }
 
 /// Ask running apps to re-register icons that predate the injected hook.
@@ -84,11 +67,6 @@ pub fn nudge_registrations() {
             Some(&mut result),
         );
     }
-}
-
-/// Remember where change notifications should be posted.
-pub fn set_dock(raw_hwnd: isize) {
-    DOCK.store(raw_hwnd, Ordering::Relaxed);
 }
 
 /// Patch `Shell_NotifyIconW` imports in every currently loaded module.
@@ -158,132 +136,227 @@ fn patch_loaded_modules() {
     }
 }
 
+/// Whether `len` bytes at `rva` stay inside the mapped image.
+fn in_image(size: usize, rva: usize, len: usize) -> bool {
+    rva.checked_add(len).is_some_and(|end| end <= size)
+}
+
+/// `SizeOfImage` from the optional header, or zero for a header that is not PE.
+unsafe fn image_size(base: *const u8, limit: usize) -> usize {
+    if limit < 0x40 || std::ptr::read_unaligned(base.cast::<u16>()) != 0x5A4D {
+        return 0;
+    }
+    let lfanew = std::ptr::read_unaligned(base.add(0x3C).cast::<u32>()) as usize;
+    if !in_image(limit, lfanew, 24 + 112 + 16) {
+        return 0;
+    }
+    let nt = base.add(lfanew);
+    if std::ptr::read_unaligned(nt.cast::<u32>()) != 0x0000_4550 {
+        return 0;
+    }
+    let optional = nt.add(24);
+    let magic = std::ptr::read_unaligned(optional.cast::<u16>());
+    if magic != 0x20B && magic != 0x10B {
+        return 0;
+    }
+    std::ptr::read_unaligned(optional.add(56).cast::<u32>()) as usize
+}
+
+/// Case-insensitive comparison against an ASCII name inside the image.
+unsafe fn name_in_image(base: *const u8, size: usize, rva: usize, expected: &str) -> bool {
+    if !in_image(size, rva, expected.len() + 1) {
+        return false;
+    }
+    let start = base.add(rva);
+    for (offset, expected_byte) in expected.bytes().enumerate() {
+        let actual = std::ptr::read_unaligned(start.add(offset));
+        if !actual.eq_ignore_ascii_case(&expected_byte) {
+            return false;
+        }
+    }
+    std::ptr::read_unaligned(start.add(expected.len())) == 0
+}
+
 unsafe fn patch_module_imports(base: *const u8) {
-    let dos = base as *const u16;
-    if *dos != 0x5A4D {
+    // Every offset below is checked against `size`: this code runs inside
+    // foreign processes, where one bad dereference crashes the host app.
+    // The header itself is bounded by the caller, not by `SizeOfImage`.
+    let size = image_size(base, 1 << 30);
+    if size == 0 {
         return;
     }
     let lfanew = std::ptr::read_unaligned(base.add(0x3C).cast::<u32>()) as usize;
-    let nt = base.add(lfanew);
-    if std::ptr::read_unaligned(nt.cast::<u32>()) != 0x0000_4550 {
-        return;
-    }
-    let optional = nt.add(24);
+    let optional = base.add(lfanew).add(24);
     let magic = std::ptr::read_unaligned(optional.cast::<u16>());
     let directories = if magic == 0x20B {
         optional.add(112)
     } else {
         optional.add(96)
     };
-    let import_rva = std::ptr::read_unaligned(directories.add(8).cast::<u32>());
+    // Data directory index 1 is the import table; its RVA sits at +8.
+    let import_rva = std::ptr::read_unaligned(directories.add(8).cast::<u32>()) as usize;
     if import_rva == 0 {
         return;
     }
-    let mut descriptor = base.add(import_rva as usize);
+    let mut descriptor_rva = import_rva;
     loop {
-        let original_thunk = std::ptr::read_unaligned(descriptor.cast::<u32>());
-        let name_rva = std::ptr::read_unaligned(descriptor.add(12).cast::<u32>());
-        let first_thunk = std::ptr::read_unaligned(descriptor.add(16).cast::<u32>());
+        if !in_image(size, descriptor_rva, 20) {
+            return;
+        }
+        let descriptor = base.add(descriptor_rva);
+        let original_thunk = std::ptr::read_unaligned(descriptor.cast::<u32>()) as usize;
+        let name_rva = std::ptr::read_unaligned(descriptor.add(12).cast::<u32>()) as usize;
+        let first_thunk = std::ptr::read_unaligned(descriptor.add(16).cast::<u32>()) as usize;
         if original_thunk == 0 && name_rva == 0 && first_thunk == 0 {
             return;
         }
-        if (name_rva == 0 || name_is(base.add(name_rva as usize), "shell32.dll"))
+        // A descriptor without a module name belongs to somebody else.
+        if name_rva != 0
             && original_thunk != 0
             && first_thunk != 0
+            && name_in_image(base, size, name_rva, "shell32.dll")
         {
-            let lookup = base.add(original_thunk as usize).cast::<u64>();
-            let iat = base.add(first_thunk as usize).cast::<u64>() as *mut u64;
-            let mut i = 0;
+            let mut i = 0_usize;
             loop {
-                let thunk = std::ptr::read_unaligned(lookup.add(i));
+                let lookup_rva = original_thunk.saturating_add(i * 8);
+                if !in_image(size, lookup_rva, 8) {
+                    break;
+                }
+                let thunk = std::ptr::read_unaligned(base.add(lookup_rva).cast::<u64>());
                 if thunk == 0 {
                     break;
                 }
-                if thunk & IMAGE_ORDINAL_FLAG64 == 0 {
-                    let hint_name = base.add(thunk as usize).add(2);
-                    if name_is(hint_name, "Shell_NotifyIconW") {
-                        let target = iat.add(i).cast::<u64>();
-                        let replacement = (hooked_notify as *const c_void) as u64;
-                        let page = (target as usize) & !0xFFF;
-                        let mut old = PAGE_READWRITE;
-                        if VirtualProtect(
-                            page as *const c_void,
-                            0x1000,
-                            PAGE_READWRITE,
-                            &raw mut old,
-                        )
-                        .is_ok()
-                        {
-                            std::ptr::write_unaligned(target, replacement);
-                            let _ =
-                                VirtualProtect(page as *const c_void, 0x1000, old, &raw mut old);
-                        }
-                    }
+                let target_rva = first_thunk.saturating_add(i * 8);
+                let hint_name = (thunk as usize).saturating_add(2);
+                if thunk & IMAGE_ORDINAL_FLAG64 == 0
+                    && in_image(size, target_rva, 8)
+                    && name_in_image(base, size, hint_name, "Shell_NotifyIconW")
+                {
+                    patch_thunk(base.add(target_rva).cast::<u64>().cast_mut());
                 }
                 i += 1;
             }
         }
-        descriptor = descriptor.add(20);
+        descriptor_rva = descriptor_rva.saturating_add(20);
     }
 }
 
-unsafe fn name_is(ptr: *const u8, expected: &str) -> bool {
-    let mut p = ptr;
-    for expected_byte in expected.bytes() {
-        let actual = std::ptr::read_unaligned(p);
-        if !actual.eq_ignore_ascii_case(&expected_byte) {
-            return false;
-        }
-        p = p.add(1);
+unsafe fn patch_thunk(target: *mut u64) {
+    let page = (target as usize) & !0xFFF;
+    let mut old = PAGE_READWRITE;
+    // SAFETY: `page` covers `target` and the original protection is restored.
+    if unsafe { VirtualProtect(page as *const c_void, 0x1000, PAGE_READWRITE, &raw mut old) }
+        .is_ok()
+    {
+        std::ptr::write_unaligned(target, (hooked_notify as *const c_void) as u64);
+        let _ = unsafe { VirtualProtect(page as *const c_void, 0x1000, old, &raw mut old) };
     }
-    std::ptr::read_unaligned(p) == 0
 }
 
 unsafe extern "system" fn hooked_notify(message: u32, data: *const NOTIFYICONDATAW) -> BOOL {
-    let pending = if data.is_null() {
-        None
-    } else {
-        prepare(message, &*data)
-    };
     let original = ORIGINAL.load(Ordering::Relaxed);
-    let result = if original == 0 {
-        BOOL(0)
-    } else {
-        // SAFETY: the address is the unmodified Shell_NotifyIconW export.
-        let call: NotifyFn = std::mem::transmute(original);
-        unsafe { call(message, data) }
-    };
-    if result.as_bool() {
-        if let Some(entry) = pending {
-            commit(message, entry);
-        }
+    if original == 0 {
+        return BOOL(0);
+    }
+    // SAFETY: the address is the unmodified Shell_NotifyIconW export.
+    let call: NotifyFn = unsafe { std::mem::transmute(original) };
+    let result = unsafe { call(message, data) };
+    if result.as_bool() && !data.is_null() {
+        // SAFETY: the caller passes a valid NOTIFYICONDATAW for this call.
+        commit(message, unsafe { &*data });
     }
     result
 }
 
-fn prepare(message: u32, data: &NOTIFYICONDATAW) -> Option<TrayCacheEntry> {
+/// Publish one registration into the shared mapping; no file IO and no lock.
+fn commit(message: u32, data: &NOTIFYICONDATAW) {
     if message != NIM_ADD.0 && message != NIM_MODIFY.0 && message != NIM_DELETE.0 {
+        return;
+    }
+    let pixels = capture(message, data);
+    let Some(writer) = Writer::open() else {
+        return;
+    };
+    let key = cache_key(data, unsafe { GetCurrentProcessId() });
+    let slots = read_slots(&writer);
+    let Some(slot) = find_slot(&slots, &key, message != NIM_DELETE.0) else {
+        return;
+    };
+    let before = slots[slot];
+    let sequence = writer.sequence();
+    writer.begin();
+    if message == NIM_DELETE.0 {
+        writer.write_slot(slot, &TrayCacheEntry::default());
+    } else {
+        let mut entry = before;
+        let stamp = next_stamp(&before, sequence);
+        if !update(&mut entry, data, pixels, stamp) {
+            // Nothing changed, so the readers have nothing to re-read.
+            writer.end();
+            return;
+        }
+        writer.write_slot(slot, &entry);
+    }
+    writer.set_count(used_after(&slots, slot, message));
+    writer.end();
+    let dock = tone::dock_window();
+    if dock != 0 {
+        // SAFETY: a destroyed hwnd only makes PostMessageW fail.
+        unsafe {
+            let hwnd = HWND(dock as *mut c_void);
+            let _ = PostMessageW(Some(hwnd), WM_TRAY_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn read_slots(writer: &Writer) -> Vec<TrayCacheEntry> {
+    (0..MAX_TRAY_ICONS)
+        .map(|index| writer.read_slot(index))
+        .collect()
+}
+
+/// Used slots after this write; dead slots still count until they are reused.
+fn used_after(slots: &[TrayCacheEntry], slot: usize, message: u32) -> u32 {
+    let used = slots.iter().filter(|entry| entry.used != 0).count() as u32;
+    if message == NIM_DELETE.0 {
+        used.saturating_sub(1)
+    } else if slots[slot].used == 0 {
+        used + 1
+    } else {
+        used
+    }
+}
+
+/// Rasterize the icon before taking the lock; it is the slowest part of a write.
+fn capture(message: u32, data: &NOTIFYICONDATAW) -> Option<Pixels> {
+    if message == NIM_DELETE.0 || data.uFlags.0 & NIF_ICON.0 == 0 || data.hIcon.0.is_null() {
         return None;
     }
-    let mut cache = TrayCache::read();
-    let key = cache_key(data);
-    let slot = slot_for(&mut cache, key.0, key.1, message != NIM_DELETE.0)?;
-    let entry = &mut cache.entries[slot];
-    if message == NIM_DELETE.0 {
-        return Some(TrayCacheEntry {
-            owner_hwnd: key.0,
-            callback_id: key.1,
-            ..TrayCacheEntry::default()
-        });
-    }
-    let stamp = next_stamp(entry, cache.sequence);
+    icon_pixels(data.hIcon)
+}
+
+/// Fill the slot and report whether anything actually changed.
+fn update(
+    entry: &mut TrayCacheEntry,
+    data: &NOTIFYICONDATAW,
+    pixels: Option<Pixels>,
+    stamp: u64,
+) -> bool {
+    let before = *entry;
+    fill(entry, data, pixels, stamp);
+    *entry != before
+}
+
+fn fill(entry: &mut TrayCacheEntry, data: &NOTIFYICONDATAW, pixels: Option<Pixels>, stamp: u64) {
+    let guid = guid_bytes(&data.guidItem);
     entry.used = 1;
     entry.pid = unsafe { GetCurrentProcessId() };
     entry.owner_hwnd = data.hWnd.0 as u64;
-    entry.callback_id = key.1;
+    // The tray callback carries `uID` in wParam even for GUID registrations.
+    entry.callback_id = data.uID;
     entry.callback_message = data.uCallbackMessage;
     entry.flags = data.uFlags.0;
-    entry.guid = guid_bytes(&data.guidItem);
+    entry.guid = guid;
     if data.uFlags.0 & NIF_TIP.0 != 0 {
         entry.label_len = data
             .szTip
@@ -297,15 +370,12 @@ fn prepare(message: u32, data: &NOTIFYICONDATAW) -> Option<TrayCacheEntry> {
     let len = unsafe { GetModuleFileNameW(None, &mut exe) } as usize;
     entry.exe_len = len.min(exe.len()) as u32;
     entry.exe = exe;
-    if data.uFlags.0 & NIF_ICON.0 != 0 && !data.hIcon.0.is_null() {
-        if let Some(bitmap) = icon_pixels(data.hIcon) {
-            entry.width = TRAY_ICON_SIZE as u32;
-            entry.height = TRAY_ICON_SIZE as u32;
-            entry.rgba = bitmap;
-        }
+    if let Some(bitmap) = pixels {
+        entry.width = TRAY_ICON_SIZE as u32;
+        entry.height = TRAY_ICON_SIZE as u32;
+        entry.rgba = bitmap;
     }
     entry.stamp = stamp;
-    Some(*entry)
 }
 
 /// Keep the first-registration stamp so icon updates do not reorder the panel.
@@ -317,65 +387,49 @@ fn next_stamp(entry: &TrayCacheEntry, sequence: u64) -> u64 {
     }
 }
 
-fn commit(message: u32, entry: TrayCacheEntry) {
-    let name: Vec<u16> = TRAY_CACHE_MUTEX
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let Some(_lock) = CacheLock::acquire(&name) else {
-        return;
-    };
-    {
-        let mut cache = TrayCache::read();
-        let key = (entry.owner_hwnd, entry.callback_id);
-        let Some(slot) = slot_for(&mut cache, key.0, key.1, message != NIM_DELETE.0) else {
-            return;
-        };
-        if message == NIM_DELETE.0 {
-            cache.entries[slot] = TrayCacheEntry::default();
-        } else {
-            cache.entries[slot] = entry;
-        }
-        cache.sequence = cache.sequence.wrapping_add(1);
-        cache.refresh_count();
-        let _ = cache.write();
+fn find_slot(entries: &[TrayCacheEntry], key: &SlotKey, allow_new: bool) -> Option<usize> {
+    if let Some(slot) = entries.iter().position(|entry| same(entry, key)) {
+        return Some(slot);
     }
-    let raw = DOCK.load(Ordering::Relaxed);
-    if raw != 0 {
-        // SAFETY: a destroyed hwnd only makes PostMessageW fail.
-        unsafe {
-            let hwnd = HWND(raw as *mut c_void);
-            let _ = PostMessageW(Some(hwnd), 0x0801, WPARAM(0), LPARAM(0));
-        }
+    if let Some(slot) = entries.iter().position(|entry| entry.used == 0) {
+        return Some(slot);
+    }
+    if !allow_new {
+        return None;
+    }
+    // A crashed owner never sends NIM_DELETE; reclaim its slot before the
+    // snapshot fills up and new registrations start to disappear.
+    entries.iter().position(owner_gone)
+}
+
+fn same(entry: &TrayCacheEntry, key: &SlotKey) -> bool {
+    if entry.used == 0 || entry.owner_hwnd != key.hwnd {
+        return false;
+    }
+    // A recycled hwnd or id from another process must not inherit this slot.
+    if entry.pid != 0 && entry.pid != key.pid {
+        return false;
+    }
+    // A GUID registration is identified by its GUID; `uID` only drives the
+    // callback message and may be reused across GUIDs.
+    match key.guid {
+        Some(guid) => entry.guid == guid,
+        None => entry.callback_id == key.id,
     }
 }
 
-fn slot_for(cache: &mut TrayCache, hwnd: u64, id: u32, allow_new: bool) -> Option<usize> {
-    if let Some(slot) = cache
-        .entries
-        .iter()
-        .position(|e| e.used != 0 && e.owner_hwnd == hwnd && e.callback_id == id)
-    {
-        return Some(slot);
-    }
-    if let Some(slot) = cache.entries.iter().position(|e| e.used == 0) {
-        return Some(slot);
-    }
-    if allow_new && cache.entries.len() < MAX_TRAY_ICONS {
-        cache.entries.push(TrayCacheEntry::default());
-        return Some(cache.entries.len() - 1);
-    }
-    None
+/// `IsWindow` is process independent, so a destroyed owner is visible here.
+fn owner_gone(entry: &TrayCacheEntry) -> bool {
+    entry.owner_hwnd == 0
+        || !unsafe { IsWindow(Some(HWND(entry.owner_hwnd as *mut c_void))) }.as_bool()
 }
 
-fn cache_key(data: &NOTIFYICONDATAW) -> (u64, u32) {
-    let hwnd = data.hWnd.0 as u64;
-    if data.uFlags.0 & NIF_GUID.0 != 0 {
-        let guid = guid_bytes(&data.guidItem);
-        let id = u32::from_le_bytes([guid[0], guid[1], guid[2], guid[3]]);
-        (hwnd, id)
-    } else {
-        (hwnd, data.uID)
+fn cache_key(data: &NOTIFYICONDATAW, pid: u32) -> SlotKey {
+    SlotKey {
+        hwnd: data.hWnd.0 as u64,
+        id: data.uID,
+        guid: (data.uFlags.0 & NIF_GUID.0 != 0).then(|| guid_bytes(&data.guidItem)),
+        pid,
     }
 }
 
@@ -462,6 +516,25 @@ fn icon_pixels(
 mod tests {
     use super::*;
 
+    fn key(hwnd: u64, id: u32, pid: u32) -> SlotKey {
+        SlotKey {
+            hwnd,
+            id,
+            guid: None,
+            pid,
+        }
+    }
+
+    fn dead_entry() -> TrayCacheEntry {
+        TrayCacheEntry {
+            used: 1,
+            pid: 7,
+            owner_hwnd: 0,
+            callback_id: 1,
+            ..TrayCacheEntry::default()
+        }
+    }
+
     #[test]
     fn module_buffer_uses_element_size() {
         assert_eq!(
@@ -479,5 +552,129 @@ mod tests {
         };
         assert_eq!(next_stamp(&existing, 99), 7);
         assert_eq!(next_stamp(&TrayCacheEntry::default(), 99), 100);
+    }
+
+    #[test]
+    fn offsets_beyond_the_image_are_rejected() {
+        assert!(in_image(0x1000, 0xFF8, 8));
+        assert!(!in_image(0x1000, 0xFF8, 16));
+        assert!(!in_image(0x1000, usize::MAX, 8));
+    }
+
+    #[test]
+    fn a_header_outside_the_image_yields_no_size() {
+        let mut bytes = vec![0_u8; 0x100];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3C..0x40].copy_from_slice(&0x8000_u32.to_le_bytes());
+        // SAFETY: the buffer is a live allocation of 0x100 bytes.
+        assert_eq!(unsafe { image_size(bytes.as_ptr(), bytes.len()) }, 0);
+    }
+
+    #[test]
+    fn a_name_outside_the_image_never_matches() {
+        let mut bytes = [0_u8; 0x40];
+        bytes[..17].copy_from_slice(b"Shell_NotifyIconW");
+        // SAFETY: the buffer is a live allocation of 0x40 bytes.
+        assert!(unsafe { name_in_image(bytes.as_ptr(), 0x40, 0, "Shell_NotifyIconW") });
+        assert!(!unsafe { name_in_image(bytes.as_ptr(), 0x10, 0, "Shell_NotifyIconW") });
+    }
+
+    #[test]
+    fn another_process_never_inherits_a_slot() {
+        let entry = TrayCacheEntry {
+            used: 1,
+            pid: 7,
+            owner_hwnd: 42,
+            callback_id: 3,
+            ..TrayCacheEntry::default()
+        };
+        assert!(same(&entry, &key(42, 3, 7)));
+        assert!(!same(&entry, &key(42, 3, 8)));
+        assert!(!same(&entry, &key(42, 4, 7)));
+    }
+
+    #[test]
+    fn a_guid_registration_only_matches_its_own_guid() {
+        let entry = TrayCacheEntry {
+            used: 1,
+            pid: 7,
+            owner_hwnd: 42,
+            callback_id: 3,
+            guid: [1; 16],
+            ..TrayCacheEntry::default()
+        };
+        let mut mine = key(42, 3, 7);
+        mine.guid = Some([1; 16]);
+        let mut other = key(42, 3, 7);
+        other.guid = Some([2; 16]);
+        assert!(same(&entry, &mine));
+        assert!(!same(&entry, &other));
+    }
+
+    #[test]
+    fn an_unused_slot_is_taken_before_a_dead_one() {
+        let slots = vec![TrayCacheEntry::default()];
+        assert_eq!(find_slot(&slots, &key(42, 3, 7), true), Some(0));
+    }
+
+    #[test]
+    fn a_full_snapshot_reclaims_a_dead_owner() {
+        let slots = vec![dead_entry(); MAX_TRAY_ICONS];
+        assert_eq!(find_slot(&slots, &key(42, 3, 7), true), Some(0));
+    }
+
+    #[test]
+    fn a_delete_never_reclaims_another_slot() {
+        let slots = vec![dead_entry(); MAX_TRAY_ICONS];
+        assert_eq!(find_slot(&slots, &key(42, 3, 7), false), None);
+    }
+
+    #[test]
+    fn the_used_count_follows_the_write() {
+        let full = vec![dead_entry(); MAX_TRAY_ICONS];
+        assert_eq!(used_after(&full, 0, NIM_MODIFY.0), MAX_TRAY_ICONS as u32);
+        assert_eq!(
+            used_after(&full, 0, NIM_DELETE.0),
+            MAX_TRAY_ICONS as u32 - 1
+        );
+        let mut with_gap = full.clone();
+        with_gap[0].used = 0;
+        assert_eq!(used_after(&with_gap, 0, NIM_ADD.0), MAX_TRAY_ICONS as u32);
+    }
+
+    #[test]
+    fn a_repeated_registration_changes_nothing() {
+        let data = NOTIFYICONDATAW {
+            uID: 5,
+            ..Default::default()
+        };
+        let mut entry = TrayCacheEntry::default();
+        assert!(update(&mut entry, &data, None, 1));
+        assert!(!update(&mut entry, &data, None, 1));
+    }
+
+    #[test]
+    fn a_changed_tip_counts_as_a_change() {
+        let mut entry = TrayCacheEntry::default();
+        let mut data = NOTIFYICONDATAW {
+            uID: 5,
+            uFlags: NIF_TIP,
+            ..Default::default()
+        };
+        assert!(update(&mut entry, &data, None, 1));
+        data.szTip[0] = u16::from(b'x');
+        assert!(update(&mut entry, &data, None, 1));
+    }
+
+    #[test]
+    fn the_callback_id_is_the_registration_uid() {
+        let data = NOTIFYICONDATAW {
+            uID: 77,
+            uFlags: NIF_GUID,
+            ..Default::default()
+        };
+        let mut entry = TrayCacheEntry::default();
+        update(&mut entry, &data, None, 1);
+        assert_eq!(entry.callback_id, 77);
     }
 }

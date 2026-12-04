@@ -178,14 +178,20 @@ pub fn shell_with_frost(
     }
     let c = btn.center();
     let d = 5.0;
-    let stroke = egui::Stroke::new(1.8, icon_color);
-    side.painter().line_segment(
-        [egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)],
-        stroke,
+    let p = side.painter();
+    diag_line(
+        p,
+        egui::pos2(c.x - d, c.y - d),
+        egui::pos2(c.x + d, c.y + d),
+        1.8,
+        icon_color,
     );
-    side.painter().line_segment(
-        [egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)],
-        stroke,
+    diag_line(
+        p,
+        egui::pos2(c.x + d, c.y - d),
+        egui::pos2(c.x - d, c.y + d),
+        1.8,
+        icon_color,
     );
     // A self-drawn widget must report its node, otherwise screen readers and
     // kittest cannot find it.
@@ -225,4 +231,15 @@ pub fn shell_with_frost(
     if out.command.is_none() {
         out.command = page_out.command.take();
     }
+}
+
+/// Antialiased diagonal stroke for the close glyph.
+fn diag_line(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, width: f32, color: egui::Color32) {
+    let d = b - a;
+    let n = egui::vec2(-d.y, d.x).normalized() * (width * 0.5);
+    p.add(egui::Shape::convex_polygon(
+        vec![a + n, b + n, b - n, a - n],
+        color,
+        egui::Stroke::NONE,
+    ));
 }

@@ -52,7 +52,17 @@ impl SettingsWindow {
         }
         .map_err(|_| GpuError::Win32("CreateWindowExW (settings)"))?;
 
-        let renderer = FrameRenderer::new(gpu, pw as u32, ph as u32, ppp)?;
+        // Settings is text-heavy and mostly static: keep 4x MSAA even when the
+        // dock was configured to save memory with 1x/2x, and widen shape
+        // feathering slightly for rounded cards and icons.
+        let renderer = FrameRenderer::new_with_min_samples(gpu, pw as u32, ph as u32, ppp, 8)?;
+        renderer.ctx().tessellation_options_mut(|opt| {
+            opt.feathering_size_in_pixels = 1.8;
+            opt.prerasterized_discs = false;
+            // Settings favours smooth edges over crisp pixel snapping.
+            opt.round_rects_to_pixels = false;
+            opt.round_line_segments_to_pixels = false;
+        });
         let mut win = Box::pin(Self {
             hwnd,
             renderer,

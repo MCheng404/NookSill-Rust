@@ -10,5 +10,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 nooksill-core.workspace = true
+nooksill-shm.workspace = true
 windows.workspace = true
 windows-core.workspace = true

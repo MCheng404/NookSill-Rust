@@ -253,6 +253,10 @@ impl App {
                     1 => true,
                     _ => self.dock.cfg.dock_is_dark(theme::is_dark()),
                 };
+                nooksill_gpu::menu_hook::sync_background(
+                    if dark { 0x0021262B } else { 0x00F4F6F8 },
+                    self.hwnd,
+                );
                 let mut pt = POINT::default();
                 let _ = unsafe { GetCursorPos(&raw mut pt) };
                 let cursor = (pt.x as f32 / self.ppp, pt.y as f32 / self.ppp);

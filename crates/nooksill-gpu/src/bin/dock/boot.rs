@@ -295,7 +295,7 @@ impl App {
         let overlay = Some(nooksill_platform::overlay::install(hwnd));
         let overlay_below = None;
         let tray_list: Option<TrayLoader> = None;
-        let tray_seq = nooksill_core::tray_cache::TrayCache::read_sequence().unwrap_or(0);
+        let tray_seq = nooksill_platform::tray_ui::cache::sequence();
         let tray_auto_at = None;
         let resmon_slot: Option<Pin<Box<ResMonWindow>>> = None;
         let tool_slot: Option<Pin<Box<ToolWindow>>> = None;

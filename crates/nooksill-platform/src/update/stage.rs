@@ -195,6 +195,10 @@ fn unpack_into(
             }
         }
         std::fs::rename(staged_hook, &dest)?;
+        // The loader trusts the digest it first saw; a swapped DLL must refresh it.
+        if let Ok(digest) = sha256_file(&dest) {
+            let _ = nooksill_core::hook_trust::write(&digest);
+        }
         Some(dest)
     } else {
         None

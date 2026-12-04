@@ -3,13 +3,20 @@
 //! Three cards: dock items, groups, and creation. The item list is a snapshot
 //! synced by the host program, which owns the real state.
 
-use egui::{Align, Id, Layout, RichText, Sense, Ui};
+use std::time::Duration;
+
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2,
+};
 
 use nooksill_core::item::{Item, ItemKind};
 
-use super::widgets::{card, small_button, Ctx};
-use super::{Command, ItemEdit};
-use crate::text_field::{text_field, FieldOpts, FIELD_H};
+use super::items_form::{begin_edit, edit_form};
+use super::items_layout::{
+    drag_handle, drag_target, icon_tile, separator_gap, separator_line, GRIP_W,
+};
+use super::widgets::{card, card_with_header, small_button, small_toggle, Ctx};
+use super::{Command, ItemDrag, ItemDragFx, ItemView, LibIcon};
 
 /// Badge text for an item kind.
 fn kind_tag(kind: ItemKind) -> &'static str {
@@ -27,7 +34,7 @@ fn kind_tag(kind: ItemKind) -> &'static str {
 /// Second line of an item row: path or child count.
 fn detail(item: &Item) -> String {
     match item.kind {
-        ItemKind::Separator => nooksill_core::i18n::t("Bar separator").to_owned(),
+        ItemKind::Separator => String::new(),
         ItemKind::Group => {
             nooksill_core::i18n::fmt("{0} items", &[item.kids.len().to_string().as_str()])
         }
@@ -48,19 +55,36 @@ pub(super) fn page(ctx: &mut Ctx<'_>, ui: &mut Ui) {
     create_card(ctx, ui);
 }
 
+/// Grid cell bounds and spacing on the items card. The side is derived from
+/// available width, so a higher DPI (fewer logical points) still gets a
+/// readable square cell.
+const CELL_MIN: f32 = 96.0;
+const CELL_MAX: f32 = 132.0;
+const CELL_GAP: f32 = 8.0;
+
 /// Dock items: rename, edit path and arguments, reorder, remove.
 fn items_card(ctx: &mut Ctx<'_>, ui: &mut Ui) {
-    card(
+    let t = nooksill_core::i18n::t;
+    card_with_header(
         ctx,
         ui,
-        nooksill_core::i18n::t("Dock items"),
-        nooksill_core::i18n::t(
-            "Everything on the bar is here. Changes apply and save immediately.",
-        ),
+        t("Dock items"),
+        t("Everything on the bar is here. Changes apply and save immediately."),
+        |ctx, ui| {
+            // View switch sits in the title row, not in the item list.
+            if small_toggle(ui, t("Icons"), "", ctx.state.items_view == ItemView::Grid) {
+                ctx.state.items_view = ItemView::Grid;
+                ctx.state.item_drag = None;
+            }
+            if small_toggle(ui, t("List"), "", ctx.state.items_view == ItemView::List) {
+                ctx.state.items_view = ItemView::List;
+                ctx.state.item_drag = None;
+            }
+        },
         |ctx, ui| {
             if ctx.state.items.is_empty() {
                 ui.label(
-                    RichText::new(nooksill_core::i18n::t(
+                    RichText::new(t(
                         "No items yet. Add some on the Add page or drop files onto the Dock.",
                     ))
                     .small()
@@ -68,237 +92,304 @@ fn items_card(ctx: &mut Ctx<'_>, ui: &mut Ui) {
                 );
                 return;
             }
-            // Drawn in reverse: the list reads top-to-bottom as left-to-right
-            // on the bar, so the top row is the item closest to the dock's
-            // left end.
-            let n = ctx.state.items.len();
-            for i in (0..n).rev() {
-                let item = ctx.state.items[i].clone();
-                item_row(ctx, ui, i, &item);
+
+            let items = ctx.state.items.clone();
+            let icons = ctx.state.item_icons.clone();
+            let mut rects: Vec<Rect> = Vec::with_capacity(items.len());
+            let mut grips: Vec<egui::Response> = Vec::with_capacity(items.len());
+            match ctx.state.items_view {
+                ItemView::List => {
+                    for (i, item) in items.iter().enumerate() {
+                        let (rect, grip) = list_row(ctx, ui, i, item, icons.get(i));
+                        rects.push(rect);
+                        grips.push(grip);
+                    }
+                }
+                ItemView::Grid => {
+                    let avail = ui.available_width();
+                    let cols = ((avail + CELL_GAP) / (CELL_MIN + CELL_GAP))
+                        .floor()
+                        .max(1.0) as usize;
+                    let cell = ((avail - CELL_GAP * (cols - 1) as f32) / cols as f32)
+                        .clamp(64.0, CELL_MAX);
+                    let mut cells = Vec::new();
+                    egui::Grid::new("dock-items-grid")
+                        .num_columns(cols)
+                        .spacing([CELL_GAP, CELL_GAP])
+                        .show(ui, |ui| {
+                            for i in 0..items.len() {
+                                cells.push(grid_cell(ctx, ui, i, &items, &icons, cell));
+                                if (i + 1) % cols == 0 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    for (rect, grip) in cells {
+                        rects.push(rect);
+                        grips.push(grip);
+                    }
+                }
+            }
+
+            let now = ui.input(|input| input.time) as f32;
+            for (i, grip) in grips.iter().enumerate() {
+                if grip.drag_started() {
+                    ctx.state.item_drag = Some(ItemDrag { from: i, to: i });
+                }
+                if grip.dragged() {
+                    if let Some(pos) = ui.input(|input| input.pointer.hover_pos()) {
+                        let to = drag_target(&rects, pos);
+                        if let Some(drag) = ctx.state.item_drag.as_mut() {
+                            drag.to = to;
+                        }
+                    }
+                }
+                if grip.drag_stopped() {
+                    if let Some(drag) = ctx.state.item_drag.take() {
+                        if drag.from != drag.to {
+                            ctx.out.command = Some(Command::MoveItem(
+                                drag.from,
+                                drag.to as i32 - drag.from as i32,
+                            ));
+                            ctx.state.item_drag_fx = Some(ItemDragFx {
+                                to: drag.to,
+                                started: now,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let accent = ui.visuals().selection.stroke.color;
+            if let Some(drag) = ctx.state.item_drag {
+                // Source recedes, target breathes, and a compact ghost follows
+                // the pointer. Painter-only: layout stays fixed while dragging.
+                if let Some(rect) = rects.get(drag.from) {
+                    ui.painter().rect_filled(
+                        *rect,
+                        CornerRadius::same(11),
+                        Color32::from_black_alpha(42),
+                    );
+                }
+                if let Some(rect) = rects.get(drag.to) {
+                    let pulse = 0.5 + 0.5 * (now * 12.0).sin();
+                    ui.painter().rect_stroke(
+                        rect.expand(1.0),
+                        CornerRadius::same(11),
+                        Stroke::new(1.5 + pulse, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if let Some(pos) = ui.input(|input| input.pointer.hover_pos()) {
+                    let ghost = Rect::from_center_size(pos, Vec2::new(112.0, 30.0));
+                    ui.painter().rect_filled(
+                        ghost,
+                        CornerRadius::same(10),
+                        ui.visuals().faint_bg_color,
+                    );
+                    ui.painter().rect_stroke(
+                        ghost,
+                        CornerRadius::same(10),
+                        Stroke::new(1.5, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    let label = items.get(drag.from).map_or("", |item| item.name.as_str());
+                    ui.painter().text(
+                        ghost.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(12.0),
+                        ui.visuals().text_color(),
+                    );
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(16));
+            }
+            if let Some(fx) = ctx.state.item_drag_fx {
+                let age = now - fx.started;
+                if age >= 0.24 {
+                    ctx.state.item_drag_fx = None;
+                } else if let Some(rect) = rects.get(fx.to) {
+                    let a = ((1.0 - age / 0.24) * 190.0).round() as u8;
+                    ui.painter().rect_stroke(
+                        rect.expand(1.0),
+                        CornerRadius::same(11),
+                        Stroke::new(
+                            2.0,
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.ctx().request_repaint_after(Duration::from_millis(16));
+                }
             }
         },
     );
 }
 
-/// One item row.
-fn item_row(ctx: &mut Ctx<'_>, ui: &mut Ui, index: usize, item: &Item) {
+/// One list row: grip, icon, name/detail and the command buttons.
+fn list_row(
+    ctx: &mut Ctx<'_>,
+    ui: &mut Ui,
+    index: usize,
+    item: &Item,
+    icon: Option<&LibIcon>,
+) -> (Rect, egui::Response) {
+    let t = nooksill_core::i18n::t;
     let editing = ctx.state.editing == Some(index);
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            // Clamped: the buttons to the right can exceed a narrow pane.
-            ui.set_max_width((ui.available_width() - 190.0).max(120.0));
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("[{}]", kind_tag(item.kind)))
-                        .small()
-                        .weak(),
-                );
-                let name = if item.name.is_empty() {
-                    nooksill_core::i18n::t("(Untitled)")
-                } else {
-                    item.name.as_str()
-                };
-                ui.label(RichText::new(name).strong());
+    let can_up = index > 0;
+    let can_down = index + 1 < ctx.state.items.len();
+    let separator = item.kind == ItemKind::Separator;
+    let name = if separator {
+        kind_tag(item.kind)
+    } else if item.name.is_empty() {
+        t("(Untitled)")
+    } else {
+        item.name.as_str()
+    };
+    let row = ui.horizontal(|ui| {
+        let grip = drag_handle(ui, t("Drag to reorder"));
+        if separator {
+            let (line_rect, _) = ui.allocate_exact_size(
+                Vec2::new((ui.available_width() - 206.0).max(120.0), 24.0),
+                Sense::hover(),
+            );
+            separator_line(ui, line_rect, name);
+        } else {
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+            icon_tile(ui, icon_rect, name, icon);
+            ui.add_space(4.0);
+        }
+        if !separator {
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - GRIP_W - 200.0).max(110.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("[{}]", kind_tag(item.kind)))
+                            .small()
+                            .weak(),
+                    );
+                    let hit = ui
+                        .add(egui::Label::new(RichText::new(name).strong()).sense(Sense::click()));
+                    if hit.clicked() {
+                        begin_edit(ctx, index, item);
+                    }
+                    hit.on_hover_text(t("Rename, change the target and arguments"));
+                });
+                let note = detail(item);
+                if !note.is_empty() {
+                    ui.label(RichText::new(note).small().weak());
+                }
             });
-            ui.label(RichText::new(detail(item)).small().weak());
-        });
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if small_button(
-                ui,
-                nooksill_core::i18n::t("Delete"),
-                nooksill_core::i18n::t("Remove this item from the Dock"),
-            ) {
+            if small_button(ui, t("Delete"), t("Remove this item from the Dock")) {
                 ctx.out.command = Some(Command::RemoveItem(index));
             }
-            if small_button(
-                ui,
-                nooksill_core::i18n::t("Edit"),
-                nooksill_core::i18n::t("Rename, change the target and arguments"),
-            ) {
+            if small_button(ui, t("Edit"), t("Rename, change the target and arguments")) {
                 begin_edit(ctx, index, item);
             }
-            if small_button(ui, "↓", nooksill_core::i18n::t("Move down")) {
+            // Group move actions apart from the destructive ones.
+            ui.add_space(6.0);
+            if can_down && small_button(ui, "↓", t("Move down")) {
                 ctx.out.command = Some(Command::MoveItem(index, 1));
             }
-            if small_button(ui, "↑", nooksill_core::i18n::t("Move up")) {
+            if can_up && small_button(ui, "↑", t("Move up")) {
                 ctx.out.command = Some(Command::MoveItem(index, -1));
             }
         });
+        grip
     });
+    let grip = row.inner;
+    let rect = row.response.rect;
     ui.add_space(6.0);
 
     if editing {
         edit_form(ctx, ui, index, item);
     }
+    (rect, grip)
 }
 
-/// Enter edit mode, copying the current values into the buffers.
-fn begin_edit(ctx: &mut Ctx<'_>, index: usize, item: &Item) {
-    ctx.state.editing = Some(index);
-    ctx.state.edit_name = item.name.clone();
-    ctx.state.edit_path = item.path.clone();
-    ctx.state.edit_args = item.args.clone();
-    ctx.state.edit_group = None;
+/// Neighbour data for a separator cell: name and optional decoded icon.
+fn neighbor<'a>(
+    items: &'a [Item],
+    icons: &'a [LibIcon],
+    index: usize,
+) -> Option<(&'a str, Option<&'a LibIcon>)> {
+    let item = items.get(index)?;
+    let name = if item.name.is_empty() {
+        "(Untitled)"
+    } else {
+        item.name.as_str()
+    };
+    Some((name, icons.get(index)))
 }
 
-/// Edit form: name, path, arguments and target group.
-fn edit_form(ctx: &mut Ctx<'_>, ui: &mut Ui, index: usize, item: &Item) {
-    let groups: Vec<(usize, String)> = ctx
-        .state
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(i, it)| it.kind == ItemKind::Group && *i != index)
-        .map(|(i, it)| (i, it.name.clone()))
-        .collect();
+/// One icon-view cell. The whole cell clicks to edit; the grip owns drags.
+fn grid_cell(
+    ctx: &mut Ctx<'_>,
+    ui: &mut Ui,
+    index: usize,
+    items: &[Item],
+    icons: &[LibIcon],
+    cell: f32,
+) -> (Rect, egui::Response) {
+    let t = nooksill_core::i18n::t;
+    let item = &items[index];
+    let icon = icons.get(index);
+    let name = if item.name.is_empty() {
+        t("(Untitled)")
+    } else {
+        item.name.as_str()
+    };
+    // Whole cell is the drag source: no small grip to aim at. CLICK | DRAG
+    // keeps click-to-edit without the focus latency of `click_and_drag`.
+    let (rect, grip) = ui.allocate_exact_size(Vec2::splat(cell), Sense::CLICK | Sense::DRAG);
+    grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if grip.clicked() {
+        begin_edit(ctx, index, item);
+    }
 
-    ui.push_id(index, |ui| {
-        egui::Grid::new("item-edit")
-            .num_columns(2)
-            .spacing([10.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(nooksill_core::i18n::t("Name"));
-                let w = ui.available_width().max(140.0);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, FIELD_H), Sense::hover());
-                text_field(
-                    ui,
-                    rect,
-                    Id::unique("item-edit-name"),
-                    &mut ctx.state.edit_name,
-                    &FieldOpts {
-                        hint: nooksill_core::i18n::t("Shown in the hover bubble and group panel"),
-                        ..FieldOpts::default()
-                    },
-                );
-                ui.end_row();
+    {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(12), ui.visuals().faint_bg_color);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(12),
+            Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
 
-                ui.label(nooksill_core::i18n::t("Target"));
-                let w = ui.available_width().max(140.0);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, FIELD_H), Sense::hover());
-                let path_hint = match item.kind {
-                    ItemKind::Url => "https://example.com",
-                    ItemKind::Trash => nooksill_core::i18n::t("The Recycle Bin needs no target"),
-                    _ => nooksill_core::i18n::t("Program path or folder path"),
-                };
-                text_field(
-                    ui,
-                    rect,
-                    Id::unique("item-edit-path"),
-                    &mut ctx.state.edit_path,
-                    &FieldOpts {
-                        hint: path_hint,
-                        ..FieldOpts::default()
-                    },
-                );
-                ui.end_row();
+    let separator = item.kind == ItemKind::Separator;
+    let icon_rect = if separator {
+        Rect::from_center_size(
+            rect.center() - Vec2::new(0.0, 6.0),
+            Vec2::new(cell - 16.0, cell * 0.34),
+        )
+    } else {
+        Rect::from_center_size(
+            rect.center() - Vec2::new(0.0, cell * 0.11),
+            Vec2::splat(cell * 0.36),
+        )
+    };
+    if separator {
+        let left = index.checked_sub(1).and_then(|i| neighbor(items, icons, i));
+        let right = neighbor(items, icons, index + 1);
+        separator_gap(ui, icon_rect, left, right);
+    } else {
+        icon_tile(ui, icon_rect, name, icon);
+    }
+    let caption = if separator { kind_tag(item.kind) } else { name };
+    let shown: String = caption.chars().take(9).collect();
+    ui.painter().text(
+        rect.center() + Vec2::new(0.0, cell * 0.30),
+        Align2::CENTER_CENTER,
+        shown,
+        FontId::proportional(11.0),
+        ui.visuals().text_color(),
+    );
 
-                ui.label(nooksill_core::i18n::t("Arguments"));
-                let w = ui.available_width().max(140.0);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, FIELD_H), Sense::hover());
-                text_field(
-                    ui,
-                    rect,
-                    Id::unique("item-edit-args"),
-                    &mut ctx.state.edit_args,
-                    &FieldOpts {
-                        hint: nooksill_core::i18n::t("Extra command-line arguments (optional)"),
-                        ..FieldOpts::default()
-                    },
-                );
-                ui.end_row();
-
-                let group_label = ui.label(nooksill_core::i18n::t("Assign to group"));
-                egui::ComboBox::from_id_salt("item-edit-group")
-                    .selected_text(match ctx.state.edit_group {
-                        None => nooksill_core::i18n::t("Keep on the bar").to_owned(),
-                        Some(g) => groups.iter().find(|(i, _)| *i == g).map_or_else(
-                            || nooksill_core::i18n::t("Keep on the bar").to_owned(),
-                            |(_, n)| n.clone(),
-                        ),
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut ctx.state.edit_group,
-                            None,
-                            nooksill_core::i18n::t("Keep on the bar"),
-                        );
-                        for (i, name) in &groups {
-                            ui.selectable_value(&mut ctx.state.edit_group, Some(*i), name);
-                        }
-                    })
-                    .response
-                    // AccessKit does not adopt the adjacent label as the
-                    // widget name, so screen readers and kittest need this.
-                    .labelled_by(group_label.id);
-                ui.end_row();
-            });
-
-        // Icon row stays outside the Grid: a path plus two buttons would widen
-        // column two, and the other rows' `available_width() - 60` would go
-        // negative on the next frame and panic.
-        //
-        // The picker filters to shell icon formats; other still images still
-        // decode through WIC when chosen explicitly.
-        ui.horizontal(|ui| {
-            ui.label(nooksill_core::i18n::t("Icon:"));
-            let shown = if item.icon_src.is_empty() {
-                nooksill_core::i18n::t("Default icon").to_owned()
-            } else {
-                let short: String = item
-                    .icon_src
-                    .chars()
-                    .rev()
-                    .take(20)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                format!("…{short}")
-            };
-            ui.label(RichText::new(shown).small().weak());
-            if small_button(
-                ui,
-                nooksill_core::i18n::t("Change…"),
-                nooksill_core::i18n::t("Pick an .ico / .exe / .dll as the icon"),
-            ) {
-                ctx.out.command = Some(Command::PickIcon(index));
-            }
-            if !item.icon_src.is_empty()
-                && small_button(
-                    ui,
-                    nooksill_core::i18n::t("Reset to default"),
-                    nooksill_core::i18n::t("Clear the custom icon"),
-                )
-            {
-                ctx.out.command = Some(Command::ResetIcon(index));
-            }
-        });
-
-        ui.horizontal(|ui| {
-            if small_button(
-                ui,
-                nooksill_core::i18n::t("Save"),
-                nooksill_core::i18n::t("Write this item back"),
-            ) {
-                let edit = ItemEdit {
-                    name: ctx.state.edit_name.trim().to_owned(),
-                    path: ctx.state.edit_path.trim().to_owned(),
-                    args: ctx.state.edit_args.trim().to_owned(),
-                    group: ctx.state.edit_group,
-                };
-                ctx.out.command = Some(Command::EditItem(index, edit));
-                ctx.state.editing = None;
-            }
-            if small_button(
-                ui,
-                nooksill_core::i18n::t("Cancel"),
-                nooksill_core::i18n::t("Discard changes"),
-            ) {
-                ctx.state.editing = None;
-            }
-        });
-    });
-    ui.add_space(8.0);
+    (rect, grip)
 }
 
 /// Groups: move items in and out, dissolve.
@@ -445,5 +536,39 @@ fn display_name(item: &Item) -> String {
         kind_tag(item.kind).to_owned()
     } else {
         item.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::neighbor;
+    use crate::pages::LibIcon;
+    use nooksill_core::item::{Item, ItemKind};
+
+    #[test]
+    fn separator_neighbours_follow_bar_order() {
+        let items = vec![
+            Item::new(ItemKind::File, "左", "a.exe"),
+            Item::new(ItemKind::Separator, "", ""),
+            Item::new(ItemKind::File, "右", "b.exe"),
+        ];
+        let icons: Vec<LibIcon> = items
+            .iter()
+            .map(|item| LibIcon {
+                name: item.name.clone(),
+                path: String::new(),
+                tex: None,
+            })
+            .collect();
+
+        assert_eq!(
+            neighbor(&items, &icons, 0).map(|(name, _)| name),
+            Some("左")
+        );
+        assert_eq!(
+            neighbor(&items, &icons, 2).map(|(name, _)| name),
+            Some("右")
+        );
+        assert!(neighbor(&items, &icons, 3).is_none());
     }
 }

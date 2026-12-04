@@ -258,6 +258,7 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Downloading from {0}…", "從 {0} 下載…"),
     ("Drag a separator vertically to resize the Dock", "上下拖動分割線縮放 Dock"),
     ("Drag the line between icons to scale icon and zoom sizes together", "按住圖示之間的豎線上下拖，按比例調整圖示與放大尺寸"),
+    ("Drag to reorder", "拖曳排序"),
     ("Drop apps, folders or URLs here", "將應用、資料夾或網址拖到這裡"),
     ("Duplicate", "複製一份"),
     ("Each item lists its cost and can be switched off alone.", "每項都標了開銷，可以單獨關掉。"),
