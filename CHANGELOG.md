@@ -120,10 +120,14 @@
   布局与 seqlock 读写；hook 不再写文件、也不再需要缓存互斥量，
   `core::tray_cache` 的文件格式降级为读侧回退。写入改为
   `begin()` / 写槽 / `end()`，读侧 `snapshot()` 最多重试 4 次。
+- 第五轮：新增 `nooksill-tray-syms` crate，从 `SystemTray.dll` 的 CodeView 记录取
+  PDB GUID + Age，按需从微软符号服务器下载 PDB 并缓存，用 DbgHelp 枚举符号、按
+  mangled 名片段匹配 10 个内部目标（`Show` / `Measure` / 三个 IID / 三个 vftable /
+  两个 getter），输出 RVA 表并缓存。本阶段只做解析，不注入、不改运行时行为。
 
 **依据 / 代价**
 
-见 ADR-210 / ADR-211 / ADR-212 / ADR-213。`dock_window` 依赖映射存在，
+见 ADR-210 / ADR-211 / ADR-212 / ADR-213 / ADR-214。`dock_window` 依赖映射存在，
 Dock 未运行时注入副本回退到默认深色背景。TOFU 只挡「替换成另一个 DLL」，
 挡不住同级权限覆盖后同时改写记录。共享内存下跨进程写同一槽是数据竞争，
 seqlock 只保证读侧一致性；新 DLL + 旧 Dock 会回退读文件（面板为空），

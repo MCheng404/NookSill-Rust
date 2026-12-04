@@ -830,6 +830,7 @@ dependencies = [
  "nooksill-core",
  "nooksill-platform",
  "nooksill-settings",
+ "nooksill-tray-syms",
  "pollster",
  "rayon",
  "sha2",
@@ -879,6 +880,14 @@ name = "nooksill-shm"
 version = "2.0.1"
 dependencies = [
  "nooksill-core",
+ "windows",
+]
+
+[[package]]
+name = "nooksill-tray-syms"
+version = "2.0.1"
+dependencies = [
+ "thiserror",
  "windows",
 ]
 

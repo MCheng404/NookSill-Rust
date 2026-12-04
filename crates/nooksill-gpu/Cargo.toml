@@ -33,3 +33,6 @@ path = "src/bin/probe.rs"
 
 [build-dependencies]
 winresource = "0.1.34"
+
+[dev-dependencies]
+nooksill-tray-syms.workspace = true

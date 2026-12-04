@@ -5911,3 +5911,51 @@ section 句柄存进 static 保留到进程结束（`WRITER_HANDLE` / `READER_HA
 头部对齐、槽位往返、读侧全量拷贝与名字；`notify` 的槽位测试改为切片版并新增
 `the_used_count_follows_the_write`；`platform` 快照测试改为不依赖文件是否
 存在。真机注入与面板刷新未验证。
+
+---
+
+## ADR-214 托盘内部符号解析层（tray-overflow-list 路线的第一阶段）
+
+**决定**
+
+新增 `nooksill-tray-syms` crate：从 `SystemTray.dll` 的 PE CodeView 记录读 PDB
+GUID + Age，按需从 `msdl.microsoft.com` 下载 PDB（缓存到 `<root>/<guid><age>/`），
+用 DbgHelp 枚举符号并按 **mangled 名片段**匹配 10 个内部目标，输出 RVA 表并缓存到
+`tray-symbols.txt`。本阶段只做解析：不注入、不改任何运行时行为，托盘数据仍全部来自
+`Shell_NotifyIconW` hook。
+
+10 个目标：`OverflowXamlIslandManager::Show`、`NotificationAreaOverflow::Measure`、
+`IIconConfiguration` / `INotificationAreaIconsDataModel` / `IIconContentViewModel`
+三个 IID、对应三个实现 vftable，以及 `get_DataModel` / `get_UDKObject` 两个 getter。
+
+**依据**
+
+- tray-overflow-list 的读取路径依赖未公开 WinRT 接口，其 IID、vftable 与 getter
+  只存在于 PDB 符号（它用 `WindhawkUtils::SYMBOL_HOOK` 按完整签名解析）。
+- 本机实测（Win11 26H2，`SystemTray.dll` 2 079 744 B，PDB 11 276 288 B，
+  GUID `29673E4E115F47A98F516AC7FB96661C` age 1）：PDB 可匿名下载；DbgHelp 枚举到
+  36 175 个符号；10/10 目标按 mangled 片段命中，RVA 分别为
+  `Show 0xbdf84`、`Measure 0xbcfdc`、`get_DataModel 0x37790`、`get_UDKObject 0xba770`，
+  三个 IID 与三个 vftable 落在 `0x19xxxx`–`0x1axxxx` 数据段。
+- 匹配必须限定 mangled 名（以 `?` 开头）：同一目标的 private 记录（catch thunk，
+  名字带 `` `1'::catch$5 `` 后缀）地址不同，误匹配会拿到 catch thunk 而不是实现。
+- 符号服务器目录用 GUID 的 struct 形式（Data1/Data2/Data3 小端）；逐字节 hex 会 404。
+  与 ADR-213 同类：句柄必须在枚举结束前保留。
+
+**代价**
+
+- 依赖微软符号服务器：离线且无缓存时解析失败。
+- mangled 名随编译器与 Windows 版本变化，每个更新都要重新解析；缓存按 GUID + Age
+  自动失效，所以不会拿旧 RVA 套新 DLL。
+- 首次解析要下载 11 MB PDB 并枚举 3.6 万符号；缓存命中后实测 0.2 s。
+- 本阶段不改变任何运行时行为，收益要等下一阶段接入才有。
+
+**下一阶段（尚未实施）**
+
+1. Dock 启动时解析符号，把 RVA 表通过共享内存交给注入 DLL。
+2. 注入 DLL 在 `explorer.exe` 内 detour `Show` / `Measure`（需要 detour 引擎，目前只有
+   IAT patch 与窗口 subclass）。
+3. 用 vtable 校验 + XAML 成员反射读 `IconViewModel` 的 `AppFriendlyName`、tooltip 与
+   溢出区状态。
+4. 结果写进现有托盘快照作为补充字段。**位图与回调仍由 `Shell_NotifyIconW` hook 提供**：
+   tray-overflow-list 不产出图标位图，它复用 explorer 自己的 XAML 图标元素。
