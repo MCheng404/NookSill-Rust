@@ -15,11 +15,14 @@ use nooksill_shm::{ProbeSink, SymsReader};
 use windows::core::w;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
-use windows::Win32::System::Threading::{CreateThread, THREAD_CREATION_FLAGS};
+use windows::Win32::System::Threading::{CreateThread, Sleep, THREAD_CREATION_FLAGS};
 
 /// `LABELS` index of the two hook targets in the shared table.
 const SHOW_SLOT: usize = 0;
 const MEASURE_SLOT: usize = 1;
+/// How long the injected thread waits for the shell to map its tray module.
+const TRAY_WAIT_TRIES: u32 = 60;
+const TRAY_WAIT_MS: u32 = 500;
 
 static SHOW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static MEASURE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -48,6 +51,16 @@ pub fn start_from_loader() {
 }
 
 unsafe extern "system" fn init_thread(_parameter: *mut c_void) -> u32 {
+    // The shell loads SystemTray.dll on its own schedule, so the probe must not
+    // race it. Waiting is safe here: this thread is not on any hook path.
+    for _ in 0..TRAY_WAIT_TRIES {
+        // SAFETY: a plain module lookup.
+        if unsafe { GetModuleHandleW(w!("SystemTray.dll")) }.is_ok() {
+            break;
+        }
+        // SAFETY: sleeping on a dedicated thread.
+        unsafe { Sleep(TRAY_WAIT_MS) };
+    }
     install_if_explorer();
     0
 }

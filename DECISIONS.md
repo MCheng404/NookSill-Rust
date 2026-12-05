@@ -6012,3 +6012,38 @@ GUID + Age，按需从 `msdl.microsoft.com` 下载 PDB（缓存到 `<root>/<guid
 回滚后 `./scripts/build.sh --gate` 通过；重启 explorer 与 Dock 后 shell 进程
 （explorer / ShellExperienceHost / StartMenuExperienceHost / SearchHost / dwm /
 sihost / ctfmon）全部存活。探针的 detour 仍未在 explorer 生效，原因待查。
+
+---
+
+## ADR-216 内联 detour 被 CFG 挡住，explorer 路线到此为止
+
+**决定**
+
+保留符号解析、远程注入与遥测，**不再启用 detour**。`NOOKSILL_TRAY_DETOUR`
+默认不设，Dock 只把 DLL 注入 shell 并上报 `SystemTray.dll` 基址，不 patch 任何
+live 代码。
+
+**依据**
+
+事故序列（2026-12-05）：
+
+1. 首次注入后点隐藏图标区 → explorer 崩溃。
+2. 修掉 `ProbeSink` 的只读视图后重试 → explorer 无响应。
+3. 离线验证解码正确（`Show` span 15 字节、`Measure` span 13 字节，均无 RIP 相对
+   操作数），hook 已是纯转发，问题不在 patch 机制本身。
+
+剩下的解释是 **Control Flow Guard**：`SystemTray.dll` 是系统组件并启用了 CFG，
+跳板里的 `jmp rax` 指向不在 CFG 位图内的 hook 地址，会被拦截。tray-overflow-list
+走的是 Windhawk 的 hook 引擎，它处理了这一点，我们没有。
+
+**代价**
+
+- `AppFriendlyName` 拿不到，托盘面板继续用 tooltip / exe stem / UIA 的 `Name`。
+- 已投入的 `nooksill-tray-syms`、`nooksill-detour`、注入与遥测保留在仓库里，
+  将来若实现 CFG 兼容跳板可以直接接上。
+
+**验证**
+
+`./scripts/build.sh --gate` 通过；`inspect_target` 离线确认两个目标的解码结果；
+不设 `NOOKSILL_TRAY_DETOUR` 时 explorer 注入后稳定（`probe state: 1` 只在显式开启
+时出现，`SystemTray base` 正常上报，无崩溃）。
