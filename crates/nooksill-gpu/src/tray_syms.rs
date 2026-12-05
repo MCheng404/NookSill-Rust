@@ -27,20 +27,31 @@ pub fn publish_if_enabled() -> bool {
     };
     // The two hook targets stay zero unless the detour is explicitly enabled:
     // patching live code inside explorer has already cost two desktop crashes.
-    let detour = std::env::var_os("NOOKSILL_TRAY_DETOUR").is_some();
+    // `NOOKSILL_TRAY_DETOUR=show` patches only the click path, which is how the
+    // repeated layout call gets bisected away.
+    let mode = std::env::var("NOOKSILL_TRAY_DETOUR").unwrap_or_default();
     let rvas: Vec<u64> = LABELS
         .iter()
         .enumerate()
         .map(|(index, label)| {
             let rva = table.rva(label).unwrap_or(0);
-            if index < 2 && !detour {
-                0
-            } else {
+            let wanted = match index {
+                0 => !mode.is_empty(),
+                1 => mode == "all",
+                _ => true,
+            };
+            if wanted {
                 rva
+            } else {
+                0
             }
         })
         .collect();
     writer.publish(&rvas);
+    eprintln!(
+        "[tray-syms] detour mode: {}",
+        if mode.is_empty() { "off" } else { &mode }
+    );
     // Prove the mapping is writable from the Dock side before blaming the
     // injected copy: this bump must show up in `tray_probe`.
     writer.bump_hook_calls();

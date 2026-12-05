@@ -76,11 +76,6 @@ pub fn install_if_explorer() {
         return;
     };
     sink.record_explorer();
-    let (Some(show_rva), Some(measure_rva)) = (reader.rva(SHOW_SLOT), reader.rva(MEASURE_SLOT))
-    else {
-        sink.set_state(2);
-        return;
-    };
     // SAFETY: the module is already mapped in this process when the shell uses it.
     let module = unsafe { GetModuleHandleW(w!("SystemTray.dll")) }.ok();
     let base = module.map_or(0, |handle: HMODULE| handle.0 as usize);
@@ -92,31 +87,35 @@ pub fn install_if_explorer() {
     let _ = SINK.set(sink);
     let keep = KEEP.get_or_init(|| Mutex::new(Vec::new()));
     let mut installed = 0_usize;
+    // Each target is optional: the Dock publishes zero for a hook it does not
+    // want patched, which is how one detour at a time gets bisected.
     // SAFETY: both targets are real functions and the hooks share their ABI.
     unsafe {
-        if let Ok(detour) = Detour::install(
-            (base + show_rva as usize) as *mut u8,
-            show_hook as *const u8,
-        ) {
-            SHOW_ORIGINAL.store(detour.original() as usize, Ordering::Release);
-            if let Ok(mut kept) = keep.lock() {
-                kept.push(detour);
+        if let Some(rva) = reader.rva(SHOW_SLOT) {
+            if let Ok(detour) =
+                Detour::install((base + rva as usize) as *mut u8, show_hook as *const u8)
+            {
+                SHOW_ORIGINAL.store(detour.original() as usize, Ordering::Release);
+                if let Ok(mut kept) = keep.lock() {
+                    kept.push(detour);
+                }
+                installed += 1;
             }
-            installed += 1;
         }
-        if let Ok(detour) = Detour::install(
-            (base + measure_rva as usize) as *mut u8,
-            measure_hook as *const u8,
-        ) {
-            MEASURE_ORIGINAL.store(detour.original() as usize, Ordering::Release);
-            if let Ok(mut kept) = keep.lock() {
-                kept.push(detour);
+        if let Some(rva) = reader.rva(MEASURE_SLOT) {
+            if let Ok(detour) =
+                Detour::install((base + rva as usize) as *mut u8, measure_hook as *const u8)
+            {
+                MEASURE_ORIGINAL.store(detour.original() as usize, Ordering::Release);
+                if let Ok(mut kept) = keep.lock() {
+                    kept.push(detour);
+                }
+                installed += 1;
             }
-            installed += 1;
         }
     }
     if let Some(sink) = SINK.get() {
-        sink.set_state(if installed == 2 { 1 } else { 2 });
+        sink.set_state(if installed > 0 { 1 } else { 2 });
     }
 }
 
