@@ -287,7 +287,11 @@ impl App {
             _ => nooksill_platform::theme::is_dark(),
         };
         let menu_bg = if menu_dark { 0x0021262B } else { 0x00F4F6F8 };
-        nooksill_gpu::tray_syms::publish_if_enabled();
+        // The symbol probe needs a real module in explorer, and the global hook
+        // never reaches it; load the DLL there when symbols were published.
+        if nooksill_gpu::tray_syms::publish_if_enabled() {
+            nooksill_gpu::inject::inject_into_shell();
+        }
         if !nooksill_gpu::menu_hook::install(menu_bg, hwnd) {
             eprintln!("[menu-hook] 注入 DLL 未安装，原生菜单沿用应用背景");
         }

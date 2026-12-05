@@ -10,20 +10,20 @@ use nooksill_core::tray_syms::LABELS;
 use nooksill_shm::SymsWriter;
 
 /// Resolve and publish the table when the opt-in variable is present.
-pub fn publish_if_enabled() {
+pub fn publish_if_enabled() -> bool {
     if std::env::var_os("NOOKSILL_TRAY_SYMS").is_none() {
-        return;
+        return false;
     }
     let table = match nooksill_tray_syms::resolve_all(&cache_root()) {
         Ok(table) => table,
         Err(error) => {
             eprintln!("[tray-syms] resolve failed: {error}");
-            return;
+            return false;
         }
     };
     let Some(writer) = SymsWriter::open() else {
         eprintln!("[tray-syms] the symbol mapping could not be created");
-        return;
+        return false;
     };
     let rvas: Vec<u64> = LABELS
         .iter()
@@ -38,6 +38,7 @@ pub fn publish_if_enabled() {
         table.resolved(),
         LABELS.len()
     );
+    true
 }
 
 fn cache_root() -> PathBuf {

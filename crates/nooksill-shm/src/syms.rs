@@ -10,7 +10,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, OpenFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ,
-    PAGE_READWRITE,
+    FILE_MAP_WRITE, PAGE_READWRITE,
 };
 
 // The layout version is part of the name: a stale mapping left by an older
@@ -23,6 +23,7 @@ pub const SYMS_SLOTS: usize = 32;
 
 static WRITER_VIEW: AtomicUsize = AtomicUsize::new(0);
 static READER_VIEW: AtomicUsize = AtomicUsize::new(0);
+static SINK_VIEW: AtomicUsize = AtomicUsize::new(0);
 
 /// Fixed layout; every field is atomic so cross-process access is sound.
 #[repr(C)]
@@ -248,11 +249,43 @@ unsafe impl Send for ProbeSink {}
 unsafe impl Sync for ProbeSink {}
 
 impl ProbeSink {
-    /// Open the mapping the Dock published; `None` when it is absent.
+    /// Open a writable view of the mapping the Dock published.
+    ///
+    /// The reader view is read only; reusing its pointer would fault on the
+    /// first store, so the sink opens its own `FILE_MAP_WRITE` view.
     pub fn open() -> Option<Self> {
-        SymsReader::open().map(|reader| Self {
-            view: reader.view.cast_mut(),
-        })
+        let cached = SINK_VIEW.load(Ordering::Acquire);
+        if cached != 0 {
+            return Some(Self {
+                view: cached as *mut u8,
+            });
+        }
+        let name = wide_name();
+        // SAFETY: the name is NUL terminated and the section was created
+        // writable by the Dock.
+        let mapping =
+            unsafe { OpenFileMappingW(FILE_MAP_WRITE.0, false, PCWSTR(name.as_ptr())) }.ok()?;
+        let size = std::mem::size_of::<SymsTable>();
+        // SAFETY: the section is `size` bytes long and writable here.
+        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, size) };
+        if view.Value.is_null() {
+            // SAFETY: nothing references the section after this point.
+            unsafe {
+                let _ = CloseHandle(mapping);
+            }
+            return None;
+        }
+        let base = view.Value.cast::<u8>();
+        let sink = Self { view: base };
+        if sink.table().magic.load(Ordering::Acquire) != SYMS_MAGIC {
+            // SAFETY: the view is discarded together with this failed open.
+            unsafe {
+                let _ = CloseHandle(mapping);
+            }
+            return None;
+        }
+        SINK_VIEW.store(base as usize, Ordering::Release);
+        Some(sink)
     }
 
     fn table(&self) -> &SymsTable {

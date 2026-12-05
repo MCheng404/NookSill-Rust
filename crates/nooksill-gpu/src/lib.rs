@@ -47,6 +47,7 @@ pub mod frost;
 pub mod glyph;
 pub mod gpu;
 pub mod ime;
+pub mod inject;
 pub mod input;
 pub mod launchpad_win;
 pub mod mem;

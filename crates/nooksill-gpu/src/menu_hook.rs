@@ -127,7 +127,7 @@ pub fn probe() -> ProbeReport {
     )
 }
 
-fn dll_path() -> Option<PathBuf> {
+pub(crate) fn dll_path() -> Option<PathBuf> {
     let dir = std::env::var_os("NOOKSILL_HOOK_DIR")
         .map(PathBuf::from)
         .or_else(|| {

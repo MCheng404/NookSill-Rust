@@ -63,6 +63,9 @@ static PROBE_TRIED: AtomicBool = AtomicBool::new(false);
 pub extern "system" fn DllMain(instance: HINSTANCE, reason: u32, _reserved: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         let _ = MODULE.set(instance.0 as isize);
+        // The Dock may load this DLL straight into the shell; hook dispatch
+        // never reaches explorer, so the probe starts from the loader instead.
+        probe::start_from_loader();
     } else if reason == DLL_PROCESS_DETACH {
         restore_all();
     }

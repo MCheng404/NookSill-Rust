@@ -15,6 +15,7 @@ use nooksill_shm::{ProbeSink, SymsReader};
 use windows::core::w;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::Threading::{CreateThread, THREAD_CREATION_FLAGS};
 
 /// `LABELS` index of the two hook targets in the shared table.
 const SHOW_SLOT: usize = 0;
@@ -24,6 +25,32 @@ static SHOW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static MEASURE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SINK: OnceLock<ProbeSink> = OnceLock::new();
 static KEEP: OnceLock<Mutex<Vec<Detour>>> = OnceLock::new();
+
+/// Entered from `DllMain` when the Dock loads this DLL into the shell.
+///
+/// Only a thread is started here: the loader lock is held, so opening a mapping
+/// or patching code must wait until `DllMain` returns.
+pub fn start_from_loader() {
+    if !is_explorer() {
+        return;
+    }
+    // SAFETY: the thread body only opens the mapping and patches two functions.
+    unsafe {
+        let _ = CreateThread(
+            None,
+            0,
+            Some(init_thread),
+            None,
+            THREAD_CREATION_FLAGS(0),
+            None,
+        );
+    }
+}
+
+unsafe extern "system" fn init_thread(_parameter: *mut c_void) -> u32 {
+    install_if_explorer();
+    0
+}
 
 /// Count one message-hook entry.
 ///
