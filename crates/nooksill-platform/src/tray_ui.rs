@@ -94,11 +94,54 @@ pub fn enumerate() -> Result<Vec<TrayUiIcon>, TrayUiError> {
             icons.push(found);
         }
     }
+    // UIA sees what the shell currently shows, including icons whose owner the
+    // hook never reached; it also carries the display name the shell uses.
+    let apps = crate::taskbar_apps::enumerate().unwrap_or_default();
+    for found in uia::discover(&apps).unwrap_or_default() {
+        match icons.iter_mut().find(|known| same(known, &found)) {
+            Some(known) => {
+                if prefers(&found.label, &known.label, known.exe.as_deref()) {
+                    known.label = found.label.clone();
+                }
+            }
+            None => icons.push(found),
+        }
+    }
     if icons.is_empty() {
         Err(TrayUiError::Empty)
     } else {
         Ok(icons)
     }
+}
+
+/// Whether `candidate` is a better display label than `current`.
+///
+/// The hook falls back to the owner EXE when a registration carries no tooltip,
+/// and that is the weakest label the panel can show; anything the shell
+/// actually displays wins over it. Both the full path, the file name and the
+/// file stem count as that fallback, because the sources disagree on which one
+/// they store.
+fn prefers(candidate: &str, current: &str, exe: Option<&str>) -> bool {
+    if candidate.trim().is_empty() {
+        return false;
+    }
+    if current.trim().is_empty() {
+        return true;
+    }
+    let Some(path) = exe else {
+        return false;
+    };
+    if current.eq_ignore_ascii_case(path) {
+        return true;
+    }
+    let Some(name) = Path::new(path).file_name() else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    current.eq_ignore_ascii_case(&name)
+        || Path::new(&*name)
+            .file_stem()
+            .is_some_and(|stem| current.eq_ignore_ascii_case(&stem.to_string_lossy()))
 }
 
 fn same(a: &TrayUiIcon, b: &TrayUiIcon) -> bool {
@@ -146,22 +189,56 @@ pub enum TrayUiError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shell_name_beats_an_exe_stem() {
+        assert!(super::prefers(
+            "Clash Verge",
+            "clash-verge.exe",
+            Some(r"C:\a\clash-verge.exe")
+        ));
+        assert!(super::prefers(
+            "WeChat",
+            "WeChat.exe",
+            Some(r"E:\Tencent\WeChat.exe")
+        ));
+    }
+
+    #[test]
+    fn an_empty_or_missing_candidate_never_wins() {
+        assert!(!super::prefers(
+            "",
+            "clash-verge.exe",
+            Some(r"C:\a\clash-verge.exe")
+        ));
+        assert!(!super::prefers("   ", "Clash Verge", None));
+    }
+
+    #[test]
+    fn an_existing_tooltip_is_kept() {
+        assert!(!super::prefers(
+            "Clash",
+            "Clash Verge 2.5.10",
+            Some(r"C:\a\clash.exe")
+        ));
+        assert!(super::prefers("Clash Verge", "", Some(r"C:\a\clash.exe")));
+    }
+
     use super::*;
 
     #[test]
     fn shell_executables_are_system_icons() {
         assert!(is_system_icon(
             "扬声器: 80%",
-            Some("C:\\Windows\\explorer.exe")
+            Some(r"C:\\Windows\\explorer.exe")
         ));
         assert!(is_system_icon(
             "任意",
-            Some("C:\\Windows\\System32\\ShellExperienceHost.exe")
+            Some(r"C:\\Windows\\System32\\ShellExperienceHost.exe")
         ));
         assert!(!is_system_icon("扬声器: 80%", None));
         assert!(!is_system_icon(
             "Clash Verge 2.5.10",
-            Some("E:\\Apps\\clash-verge.exe")
+            Some(r"E:\\Apps\\clash-verge.exe")
         ));
     }
 

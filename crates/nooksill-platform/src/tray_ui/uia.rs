@@ -17,13 +17,12 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Variant::VARIANT as WinVariant;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElementArray,
-    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_NamePropertyId, UIA_ProcessIdPropertyId, UIA_PROPERTY_ID,
+    TreeScope_Descendants, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_ProcessIdPropertyId, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    GW_OWNER,
+    EnumWindows, FindWindowW, GetSystemMetrics, GetWindow, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, GW_OWNER, SM_CXSCREEN,
 };
 
 use super::{TrayUiError, TrayUiIcon};
@@ -38,6 +37,10 @@ pub fn discover(apps: &[TaskbarApp]) -> Result<Vec<TrayUiIcon>, TrayUiError> {
         unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.map_err(|_| TrayUiError::Unavailable)?;
     let root = unsafe { uia.ElementFromHandle(taskbar) }.map_err(|_| TrayUiError::Unavailable)?;
     let buttons = buttons_of(&uia, &root)?;
+    // The notification area sits at the right end of the taskbar; window
+    // buttons share the control type and would otherwise pass as tray icons.
+    let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+    let tray_left = screen * 3 / 4;
     let mut icons = Vec::new();
     for i in 0..unsafe { buttons.Length() }.unwrap_or(0) {
         let Ok(el) = (unsafe { buttons.GetElement(i) }) else {
@@ -47,7 +50,7 @@ pub fn discover(apps: &[TaskbarApp]) -> Result<Vec<TrayUiIcon>, TrayUiError> {
         if !super::is_system_icon(&name, None) && is_tray_icon(&el) {
             let icon = convert(&el, apps);
             // An unresolved button is a Shell status control, not an app icon.
-            if icon.exe.is_some() {
+            if icon.exe.is_some() && icon.rect.0 + icon.rect.2 >= tray_left {
                 icons.push(icon);
             }
         }
@@ -65,13 +68,15 @@ fn buttons_of(
     unsafe { root.FindAll(TreeScope_Descendants, &condition) }.map_err(|_| TrayUiError::Unavailable)
 }
 
-/// Notification icons are unnamed-class buttons with no AutomationId.
+/// Notification icons are taskbar buttons that are not a Shell status control.
+///
+/// The old test also required an empty class name and AutomationId, which was
+/// true for the Win10 toolbar but drops every icon on Win11: the tray is XAML
+/// there and carries both. `discover` still discards anything whose owner is
+/// the shell itself, so the wider test cannot pull in the Start button.
 fn is_tray_icon(el: &IUIAutomationElement) -> bool {
     let name = prop(el, UIA_NamePropertyId);
-    !name.is_empty()
-        && !name.eq_ignore_ascii_case("Icon_ToolTip")
-        && prop(el, UIA_ClassNamePropertyId).is_empty()
-        && prop(el, UIA_AutomationIdPropertyId).is_empty()
+    !name.is_empty() && !name.eq_ignore_ascii_case("Icon_ToolTip")
 }
 
 fn convert(el: &IUIAutomationElement, apps: &[TaskbarApp]) -> TrayUiIcon {
