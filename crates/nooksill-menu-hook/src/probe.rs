@@ -143,9 +143,6 @@ fn is_explorer() -> bool {
 }
 
 unsafe extern "system" fn show_hook(this: *mut c_void, point: u64, kind: i32) {
-    if let Some(sink) = SINK.get() {
-        sink.record_show(this as u64);
-    }
     let original = SHOW_ORIGINAL.load(Ordering::Acquire);
     if original != 0 {
         // SAFETY: the trampoline holds the relocated prologue of `Show`.
@@ -156,9 +153,6 @@ unsafe extern "system" fn show_hook(this: *mut c_void, point: u64, kind: i32) {
 }
 
 unsafe extern "system" fn measure_hook(this: *mut c_void, size: *const c_void) {
-    if let Some(sink) = SINK.get() {
-        sink.record_measure(this as u64);
-    }
     let original = MEASURE_ORIGINAL.load(Ordering::Acquire);
     if original != 0 {
         // SAFETY: the trampoline holds the relocated prologue of `Measure`.

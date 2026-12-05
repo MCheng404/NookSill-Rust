@@ -6,7 +6,7 @@
 //! operands are relocated into the trampoline, and any encoding the decoder
 //! does not know makes the install fail instead of patching blindly.
 
-mod decode;
+pub mod decode;
 
 use windows::Win32::System::Memory::{
     VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,

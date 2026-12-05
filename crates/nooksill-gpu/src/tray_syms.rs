@@ -25,9 +25,20 @@ pub fn publish_if_enabled() -> bool {
         eprintln!("[tray-syms] the symbol mapping could not be created");
         return false;
     };
+    // The two hook targets stay zero unless the detour is explicitly enabled:
+    // patching live code inside explorer has already cost two desktop crashes.
+    let detour = std::env::var_os("NOOKSILL_TRAY_DETOUR").is_some();
     let rvas: Vec<u64> = LABELS
         .iter()
-        .map(|label| table.rva(label).unwrap_or(0))
+        .enumerate()
+        .map(|(index, label)| {
+            let rva = table.rva(label).unwrap_or(0);
+            if index < 2 && !detour {
+                0
+            } else {
+                rva
+            }
+        })
         .collect();
     writer.publish(&rvas);
     // Prove the mapping is writable from the Dock side before blaming the
