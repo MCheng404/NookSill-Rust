@@ -12,7 +12,7 @@ fn main() {
         return;
     };
     println!(
-        "probe state: {} (0 untried, 1 installed, 2 refused)",
+        "probe state: {} (0 untried, 1 installed, 2 refused, 3 tray module missing)",
         reader.probe_state()
     );
     println!(

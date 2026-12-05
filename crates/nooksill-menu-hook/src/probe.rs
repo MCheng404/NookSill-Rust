@@ -25,17 +25,14 @@ static MEASURE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SINK: OnceLock<ProbeSink> = OnceLock::new();
 static KEEP: OnceLock<Mutex<Vec<Detour>>> = OnceLock::new();
 
-/// Count one message-hook entry; cheap enough for every message.
+/// Count one message-hook entry.
+///
+/// This runs inside every injected process on its message path, so it must stay
+/// a cached pointer plus one atomic add: no mapping open, no allocation and no
+/// file IO. Anything heavier here takes the whole desktop down with it.
 pub fn note_hook_call() {
     if let Some(sink) = SINK.get() {
         sink.record_hook_call();
-        return;
-    }
-    if let Some(sink) = ProbeSink::open() {
-        let _ = SINK.set(sink);
-        if let Some(sink) = SINK.get() {
-            sink.record_hook_call();
-        }
     }
 }
 
@@ -57,12 +54,12 @@ pub fn install_if_explorer() {
         sink.set_state(2);
         return;
     };
-    // SAFETY: the module is already mapped in this process.
+    // SAFETY: the module is already mapped in this process when the shell uses it.
     let module = unsafe { GetModuleHandleW(w!("SystemTray.dll")) }.ok();
     let base = module.map_or(0, |handle: HMODULE| handle.0 as usize);
     sink.set_tray_module(base as u64);
     if base == 0 {
-        sink.set_state(2);
+        sink.set_state(3);
         return;
     }
     let _ = SINK.set(sink);
@@ -96,6 +93,7 @@ pub fn install_if_explorer() {
     }
 }
 
+/// Whether this process is the shell, compared without allocating.
 fn is_explorer() -> bool {
     let mut buffer = [0_u16; 260];
     // SAFETY: `buffer` is writable for 260 units.
@@ -103,10 +101,18 @@ fn is_explorer() -> bool {
     if len == 0 {
         return false;
     }
-    let path = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
-    path.rsplit('\\')
-        .next()
-        .is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+    let path = &buffer[..len.min(buffer.len())];
+    let start = path
+        .iter()
+        .rposition(|unit| *unit == u16::from(b'\\'))
+        .map_or(0, |index| index + 1);
+    let tail = &path[start..];
+    const WANT: &[u8] = b"explorer.exe";
+    tail.len() == WANT.len()
+        && tail
+            .iter()
+            .zip(WANT)
+            .all(|(unit, want)| (*unit as u8).to_ascii_lowercase() == *want)
 }
 
 unsafe extern "system" fn show_hook(this: *mut c_void, point: u64, kind: i32) {

@@ -81,18 +81,31 @@ pub fn resolve(dll: &Path, cache_root: &Path) -> Result<TraySymbols, SymError> {
 }
 
 /// Resolve every module the tray reader needs and merge the tables.
+///
+/// A module that fails is skipped instead of failing the whole call: the tray
+/// detour only needs `SystemTray.dll`, and a background Windows update must not
+/// take the probe down by invalidating the XAML cache.
 pub fn resolve_all(cache_root: &Path) -> Result<TraySymbols, SymError> {
     let mut ids = Vec::new();
     let mut rvas = BTreeMap::new();
+    let mut any = false;
     for (name, targets) in MODULES {
-        let dll = module_path(name).ok_or(SymError::Image)?;
-        let id = pdb::pdb_id(&dll)?;
+        let Some(dll) = module_path(name) else {
+            continue;
+        };
+        let Ok(id) = pdb::pdb_id(&dll) else {
+            continue;
+        };
         let dir = pdb::cache_dir(cache_root, &id);
-        rvas.extend(resolve_module(&dll, &id, &dir, targets)?);
+        if let Ok(table) = resolve_module(&dll, &id, &dir, targets) {
+            rvas.extend(table);
+            any = true;
+        }
         ids.push(id);
     }
-    // A partial table is still returned so the caller can report which target
-    // a Windows update renamed.
+    if !any {
+        return Err(SymError::Symbols);
+    }
     Ok(TraySymbols { ids, rvas })
 }
 

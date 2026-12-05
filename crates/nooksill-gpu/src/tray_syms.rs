@@ -30,6 +30,9 @@ pub fn publish_if_enabled() {
         .map(|label| table.rva(label).unwrap_or(0))
         .collect();
     writer.publish(&rvas);
+    // Prove the mapping is writable from the Dock side before blaming the
+    // injected copy: this bump must show up in `tray_probe`.
+    writer.bump_hook_calls();
     eprintln!(
         "[tray-syms] published {}/{} RVAs",
         table.resolved(),

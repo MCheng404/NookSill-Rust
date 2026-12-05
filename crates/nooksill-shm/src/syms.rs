@@ -13,7 +13,9 @@ use windows::Win32::System::Memory::{
     PAGE_READWRITE,
 };
 
-const SYMS_NAME: &str = r"Local\NookSillTraySyms";
+// The layout version is part of the name: a stale mapping left by an older
+// Dock has a different size, and mapping a larger view over it faults.
+const SYMS_NAME: &str = r"Local\NookSillTraySyms2";
 const SYMS_MAGIC: u32 = 0x4E4F_5359;
 const SYMS_VERSION: u32 = 1;
 /// Room for every known label plus later additions.
@@ -114,6 +116,11 @@ impl SymsWriter {
         table
             .count
             .store(rvas.len().min(SYMS_SLOTS) as u32, Ordering::Release);
+    }
+
+    /// Count one entry of the diagnostic counter from the Dock side.
+    pub fn bump_hook_calls(&self) {
+        self.table().hook_calls.fetch_add(1, Ordering::AcqRel);
     }
 }
 

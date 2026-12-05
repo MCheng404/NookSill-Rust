@@ -5980,3 +5980,35 @@ GUID + Age，按需从 `msdl.microsoft.com` 下载 PDB（缓存到 `<root>/<guid
    `AppFriendlyName`、tooltip 与溢出区状态。
 2. 结果写进现有托盘快照作为补充字段。**位图与回调仍由 `Shell_NotifyIconW` hook 提供**：
    tray-overflow-list 不产出图标位图，它复用 explorer 自己的 XAML 图标元素。
+
+---
+
+## ADR-215 全局钩子热路径只允许纯原子操作
+
+**决定**
+
+`hook_proc` 里新增的探针计数改成「已缓存的指针 + 一次原子加」，删掉所有映射打开、
+内存分配与文件 IO。`install_if_explorer` 的进程判定改为直接比较 UTF-16 缓冲区，
+不再构造 `String`。只有确认是 explorer 之后才打开共享映射。
+
+**依据**
+
+事故记录：2026-12-05 13:19，在 `hook_proc` 里加入 `log_first_entry()`（
+`std::env::temp_dir` + `format!` + `OpenOptions::append`）后，桌面所有 GUI 进程
+先后崩溃，explorer 重启多次才恢复。
+
+`hook_proc` 由全局 `WH_GETMESSAGE` 注入到**每个** GUI 进程，并在其消息路径上执行。
+任何一次分配、加锁或 IO 都可能在该进程的加载器上下文里失败或被拒绝，而崩溃的是
+**宿主应用**，不是 Dock：一个轻量级诊断把整个桌面拖下水。
+
+**代价**
+
+- 探针只能报告「装没装上」，不再能区分「钩子没进进程」；这类问题必须在开发期用
+  独立进程验证，不能靠线上遥测。
+- 相关诊断能力转移到 Dock 侧（`bump_hook_calls`），注入侧保持零风险。
+
+**验证**
+
+回滚后 `./scripts/build.sh --gate` 通过；重启 explorer 与 Dock 后 shell 进程
+（explorer / ShellExperienceHost / StartMenuExperienceHost / SearchHost / dwm /
+sihost / ctfmon）全部存活。探针的 detour 仍未在 explorer 生效，原因待查。
