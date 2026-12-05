@@ -12,14 +12,23 @@ use std::sync::{Mutex, OnceLock};
 
 use nooksill_detour::Detour;
 use nooksill_shm::{ProbeSink, SymsReader};
-use windows::core::w;
+use windows::core::{w, IUnknown, Interface, GUID, HSTRING};
 use windows::Win32::Foundation::HMODULE;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 use windows::Win32::System::Threading::{CreateThread, Sleep, THREAD_CREATION_FLAGS};
+use windows::Win32::System::WinRT::RoGetActivationFactory;
 
 /// `LABELS` index of the two hook targets in the shared table.
 const SHOW_SLOT: usize = 0;
 const MEASURE_SLOT: usize = 1;
+/// `IApplicationStatics`, reflected from the WinSDK metadata.
+const IID_APPLICATION_STATICS: GUID = GUID::from_values(
+    0x0649_9997,
+    0xf7b4,
+    0x45fe,
+    [0xb7, 0x63, 0x75, 0x77, 0xd1, 0xd3, 0xcb, 0x4a],
+);
 /// How long the injected thread waits for the shell to map its tray module.
 const TRAY_WAIT_TRIES: u32 = 60;
 const TRAY_WAIT_MS: u32 = 500;
@@ -61,8 +70,80 @@ unsafe extern "system" fn init_thread(_parameter: *mut c_void) -> u32 {
         // SAFETY: sleeping on a dedicated thread.
         unsafe { Sleep(TRAY_WAIT_MS) };
     }
+    report_application();
     install_if_explorer();
     0
+}
+
+/// Read `Application::Current()` and publish the pointer.
+///
+/// This is the entry to the public WinRT route: the tray's view models hang off
+/// the XAML visual tree, and reading them through interfaces never patches code,
+/// so Control Flow Guard stays out of the way. Only the getter runs for now;
+/// the tree walk comes after this reports a live application.
+fn report_application() {
+    let Some(sink) = ProbeSink::open() else {
+        return;
+    };
+    // SAFETY: this thread is not on a hook path and owns its COM apartment.
+    let value = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let name: HSTRING = "Windows.UI.Xaml.Application".into();
+        let Ok(unknown) = RoGetActivationFactory::<IUnknown>(&name) else {
+            return;
+        };
+        let mut statics: *mut c_void = core::ptr::null_mut();
+        let queried = {
+            let vtable = *unknown.as_raw().cast::<*const *const c_void>();
+            let query: unsafe extern "system" fn(
+                *mut c_void,
+                *const GUID,
+                *mut *mut c_void,
+            ) -> i32 = core::mem::transmute(*vtable.add(0));
+            query(unknown.as_raw(), &IID_APPLICATION_STATICS, &raw mut statics)
+        };
+        if queried != 0 || statics.is_null() {
+            return;
+        }
+        let mut current: *mut c_void = core::ptr::null_mut();
+        let vtable = *statics.cast::<*const *const c_void>();
+        let get_current: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+            core::mem::transmute(*vtable.add(6));
+        if get_current(statics, &raw mut current) == 0 {
+            current as u64
+        } else {
+            0
+        }
+    };
+    sink.set_app_current(value);
+    if value != 0 {
+        // SAFETY: `value` is the object the getter just handed out.
+        unsafe { dump_iids(value as *mut c_void) };
+    }
+}
+
+/// Write every interface the shell's `Application` object implements.
+///
+/// `IApplication` carries no window list, so the visual tree has to be reached
+/// through whatever this build actually exposes. This is a plain `IInspectable`
+/// call on the injected thread, never on a hook path.
+unsafe fn dump_iids(object: *mut c_void) {
+    let mut count = 0_u32;
+    let mut iids: *mut GUID = core::ptr::null_mut();
+    // SAFETY: slot 3 of IInspectable is GetIids; both out pointers are local.
+    let vtable = *object.cast::<*const *const c_void>();
+    let get_iids: unsafe extern "system" fn(*mut c_void, *mut u32, *mut *mut GUID) -> i32 =
+        core::mem::transmute(*vtable.add(3));
+    if get_iids(object, &raw mut count, &raw mut iids) != 0 || iids.is_null() {
+        return;
+    }
+    // SAFETY: the callee returned `count` IID entries at `iids`.
+    let list = core::slice::from_raw_parts(iids, count as usize);
+    let mut text = String::new();
+    for iid in list {
+        text.push_str(&format!("{iid:?}\n"));
+    }
+    let _ = std::fs::write(std::env::temp_dir().join("nooksill-app-iids.txt"), text);
 }
 
 /// Count one message-hook entry.

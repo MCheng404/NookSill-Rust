@@ -15,7 +15,7 @@ use windows::Win32::System::Memory::{
 
 // The layout version is part of the name: a stale mapping left by an older
 // Dock has a different size, and mapping a larger view over it faults.
-const SYMS_NAME: &str = r"Local\NookSillTraySyms2";
+const SYMS_NAME: &str = r"Local\NookSillTraySyms3";
 const SYMS_MAGIC: u32 = 0x4E4F_5359;
 const SYMS_VERSION: u32 = 1;
 /// Room for every known label plus later additions.
@@ -44,6 +44,8 @@ pub struct SymsTable {
     pub hook_calls: AtomicU32,
     pub explorer_seen: AtomicU32,
     pub tray_module: AtomicU64,
+    /// `Application::Current()` inside the shell, or zero.
+    pub app_current: AtomicU64,
 }
 
 fn wide_name() -> Vec<u16> {
@@ -236,6 +238,12 @@ impl SymsReader {
     pub fn tray_module(&self) -> u64 {
         self.table().tray_module.load(Ordering::Acquire)
     }
+
+    /// `Application::Current()` in that process, or zero when there is none.
+    #[must_use]
+    pub fn app_current(&self) -> u64 {
+        self.table().app_current.load(Ordering::Acquire)
+    }
 }
 
 /// Write side of the probe telemetry, used by the injected copy.
@@ -326,6 +334,11 @@ impl ProbeSink {
     pub fn set_tray_module(&self, base: u64) {
         self.table().tray_module.store(base, Ordering::Release);
     }
+
+    /// Record the `Application::Current()` pointer the shell reported.
+    pub fn set_app_current(&self, value: u64) {
+        self.table().app_current.store(value, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
@@ -336,7 +349,7 @@ mod tests {
     #[test]
     fn the_table_holds_every_label_with_room_to_spare() {
         assert!(SYMS_SLOTS >= LABELS.len());
-        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8 + 40);
+        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8 + 48);
     }
 
     #[test]
