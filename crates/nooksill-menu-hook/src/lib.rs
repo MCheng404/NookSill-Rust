@@ -1,15 +1,15 @@
-//! Global hooks for native menus and notification icon registrations.
+//! Hooks for native menus inside the shell process.
 //!
-//! The DLL is installed by the Dock process. Windows maps it into every GUI
-//! process; each process then subclasses its own `#32768` menu windows, which
-//! is the only supported way to paint a native menu owned by another process.
+//! The hook is bound to the taskbar thread only. A global hook maps this DLL
+//! into every GUI process, and a fault there takes unrelated applications down;
+//! restricting it to explorer keeps the blast radius to the shell.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows::core::{BOOL, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
@@ -18,9 +18,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CallWindowProcW, GetClassNameW, GetClientRect, GetWindowLongPtrW,
-    SetWindowLongPtrW, SetWindowsHookExW, UnhookWindowsHookEx, GWLP_WNDPROC, HHOOK, HOOKPROC, MSG,
-    WH_GETMESSAGE, WNDPROC,
+    CallNextHookEx, CallWindowProcW, FindWindowW, GetClassNameW, GetClientRect, GetWindowLongPtrW,
+    GetWindowThreadProcessId, SetWindowLongPtrW, SetWindowsHookExW, UnhookWindowsHookEx,
+    GWLP_WNDPROC, HHOOK, HOOKPROC, MSG, WH_GETMESSAGE, WNDPROC,
 };
 
 const DLL_PROCESS_DETACH: u32 = 0;
@@ -48,6 +48,7 @@ pub struct HookProbe {
 mod notify;
 mod probe;
 mod tone;
+mod windhawk;
 
 static MODULE: OnceLock<isize> = OnceLock::new();
 static HOOK: AtomicIsize = AtomicIsize::new(0);
@@ -106,7 +107,16 @@ pub unsafe extern "system" fn install(bg: u32, dock: isize) -> BOOL {
     let Some(module) = MODULE.get().copied() else {
         return BOOL(0);
     };
-    // The global hook also acts as the injection carrier for the notify hook.
+    // Bind to the taskbar thread only. A global hook would map this DLL into
+    // every GUI process and any fault would take unrelated applications down.
+    // SAFETY: the class name is static; the thread id is owned by the shell.
+    let Some(tid) = (unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) })
+        .ok()
+        .map(|window| unsafe { GetWindowThreadProcessId(window, None) })
+        .filter(|tid| *tid != 0)
+    else {
+        return BOOL(0);
+    };
     notify::install();
     let hook: HOOKPROC = Some(hook_proc);
     match unsafe {
@@ -114,7 +124,7 @@ pub unsafe extern "system" fn install(bg: u32, dock: isize) -> BOOL {
             WH_GETMESSAGE,
             hook,
             Some(HINSTANCE(module as *mut c_void)),
-            0,
+            tid,
         )
     } {
         Ok(handle) => {

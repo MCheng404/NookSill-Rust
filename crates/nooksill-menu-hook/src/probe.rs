@@ -150,6 +150,33 @@ unsafe fn dump_iids(object: *mut c_void) {
     let _ = std::fs::write(std::env::temp_dir().join("nooksill-app-iids.txt"), text);
 }
 
+/// Module base and the two hook RVAs, when the shell loaded its tray module
+/// and the Dock published the table.
+pub fn tray_targets() -> Option<(usize, u64, u64)> {
+    let reader = SymsReader::open()?;
+    let show = reader.rva(SHOW_SLOT)?;
+    let measure = reader.rva(MEASURE_SLOT)?;
+    // SAFETY: a plain module lookup.
+    let module = unsafe { GetModuleHandleW(w!("SystemTray.dll")) }.ok()?;
+    Some((module.0 as usize, show, measure))
+}
+
+/// Entry point of the `Show` detour, for the Windhawk hook engine.
+pub fn show_hook_ptr() -> *const c_void {
+    show_hook as *const c_void
+}
+
+/// Entry point of the `Measure` detour, for the Windhawk hook engine.
+pub fn measure_hook_ptr() -> *const c_void {
+    measure_hook as *const c_void
+}
+
+/// Store the trampolines the hook engine handed back.
+pub fn set_originals(show: usize, measure: usize) {
+    SHOW_ORIGINAL.store(show, Ordering::Release);
+    MEASURE_ORIGINAL.store(measure, Ordering::Release);
+}
+
 /// Count one message-hook entry.
 ///
 /// This runs inside every injected process on its message path, so it must stay
