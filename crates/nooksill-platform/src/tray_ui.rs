@@ -95,16 +95,18 @@ pub fn enumerate() -> Result<Vec<TrayUiIcon>, TrayUiError> {
         }
     }
     // UIA sees what the shell currently shows, including icons whose owner the
-    // hook never reached; it also carries the display name the shell uses.
+    // hook never reached. Those elements belong to explorer rather than to the
+    // owning application, so they can only sharpen a label, never add a row.
     let apps = crate::taskbar_apps::enumerate().unwrap_or_default();
     for found in uia::discover(&apps).unwrap_or_default() {
-        match icons.iter_mut().find(|known| same(known, &found)) {
-            Some(known) => {
-                if prefers(&found.label, &known.label, known.exe.as_deref()) {
-                    known.label = found.label.clone();
-                }
-            }
-            None => icons.push(found),
+        let Some(known) = icons
+            .iter_mut()
+            .find(|known| same(known, &found) || label_matches(known, &found))
+        else {
+            continue;
+        };
+        if prefers(&found.label, &known.label, known.exe.as_deref()) {
+            known.label = found.label.clone();
         }
     }
     if icons.is_empty() {
@@ -112,6 +114,20 @@ pub fn enumerate() -> Result<Vec<TrayUiIcon>, TrayUiError> {
     } else {
         Ok(icons)
     }
+}
+
+/// Whether two rows describe the same icon by the first line of their label.
+fn label_matches(a: &TrayUiIcon, b: &TrayUiIcon) -> bool {
+    let key = |label: &str| {
+        label
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    let wanted = key(&a.label);
+    !wanted.is_empty() && wanted == key(&b.label)
 }
 
 /// Whether `candidate` is a better display label than `current`.
@@ -189,6 +205,28 @@ pub enum TrayUiError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_label_match_ignores_tooltip_tail_and_case() {
+        let a = TrayUiIcon {
+            label: "Clash Verge 2.5.10
+系统代理: on"
+                .to_owned(),
+            pid: 1,
+            exe: None,
+            bitmap: None,
+            owner_hwnd: 0,
+            callback_id: 0,
+            callback_message: 0,
+            aumid: None,
+            rect: (0, 0, 0, 0),
+        };
+        let mut b = a.clone();
+        b.label = "clash verge 2.5.10".to_owned();
+        assert!(super::label_matches(&a, &b));
+        b.label = "Clash Verge 2.5.9".to_owned();
+        assert!(!super::label_matches(&a, &b));
+    }
+
     #[test]
     fn a_shell_name_beats_an_exe_stem() {
         assert!(super::prefers(
