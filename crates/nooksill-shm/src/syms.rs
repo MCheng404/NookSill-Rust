@@ -15,7 +15,7 @@ use windows::Win32::System::Memory::{
 
 // The layout version is part of the name: a stale mapping left by an older
 // Dock has a different size, and mapping a larger view over it faults.
-const SYMS_NAME: &str = r"Local\NookSillTraySyms3";
+const SYMS_NAME: &str = r"Local\NookSillTraySyms4";
 const SYMS_MAGIC: u32 = 0x4E4F_5359;
 const SYMS_VERSION: u32 = 1;
 /// Room for every known label plus later additions.
@@ -46,6 +46,10 @@ pub struct SymsTable {
     pub tray_module: AtomicU64,
     /// `Application::Current()` inside the shell, or zero.
     pub app_current: AtomicU64,
+    /// Results of reflecting `SystemTray` XAML types inside the shell.
+    pub xaml_type_ptr: AtomicU64,
+    pub xaml_member_ptr: AtomicU64,
+    pub xaml_status: AtomicU32,
 }
 
 fn wide_name() -> Vec<u16> {
@@ -244,6 +248,24 @@ impl SymsReader {
     pub fn app_current(&self) -> u64 {
         self.table().app_current.load(Ordering::Acquire)
     }
+
+    /// `IXamlType` for `SystemTray.IconViewModel`, or zero.
+    #[must_use]
+    pub fn xaml_type_ptr(&self) -> u64 {
+        self.table().xaml_type_ptr.load(Ordering::Acquire)
+    }
+
+    /// `IXamlMember` for its `Configuration` property, or zero.
+    #[must_use]
+    pub fn xaml_member_ptr(&self) -> u64 {
+        self.table().xaml_member_ptr.load(Ordering::Acquire)
+    }
+
+    /// Packed HRESULTs of the two reflection calls.
+    #[must_use]
+    pub fn xaml_status(&self) -> u32 {
+        self.table().xaml_status.load(Ordering::Acquire)
+    }
 }
 
 /// Write side of the probe telemetry, used by the injected copy.
@@ -339,6 +361,15 @@ impl ProbeSink {
     pub fn set_app_current(&self, value: u64) {
         self.table().app_current.store(value, Ordering::Release);
     }
+
+    /// Record XAML type reflection: `(type, member, get_type_hr, get_member_hr)`.
+    pub fn set_xaml_reflection(&self, xaml_type: u64, member: u64, type_hr: i32, member_hr: i32) {
+        let table = self.table();
+        table.xaml_type_ptr.store(xaml_type, Ordering::Release);
+        table.xaml_member_ptr.store(member, Ordering::Release);
+        let packed = ((type_hr as u32) << 16) | (member_hr as u32 & 0xFFFF);
+        table.xaml_status.store(packed, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
@@ -349,7 +380,7 @@ mod tests {
     #[test]
     fn the_table_holds_every_label_with_room_to_spare() {
         assert!(SYMS_SLOTS >= LABELS.len());
-        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8 + 48);
+        assert_eq!(std::mem::size_of::<SymsTable>(), 16 + SYMS_SLOTS * 8 + 72);
     }
 
     #[test]

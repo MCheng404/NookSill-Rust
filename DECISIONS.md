@@ -6047,3 +6047,42 @@ live 代码。
 `./scripts/build.sh --gate` 通过；`inspect_target` 离线确认两个目标的解码结果；
 不设 `NOOKSILL_TRAY_DETOUR` 时 explorer 注入后稳定（`probe state: 1` 只在显式开启
 时出现，`SystemTray base` 正常上报，无崩溃）。
+
+---
+
+## ADR-217 WinRT 类型反射在 explorer 内卡住，XAML 路线止步
+
+**决定**
+
+保留 `Application::Current()` 与 `IInspectable::GetIids` 的只读探测，移除
+`IXamlMetadataProvider::GetXamlType` 调用。不再尝试通过公开 WinRT 拿到
+`SystemTray.IconViewModel`。
+
+**依据**
+
+IID 与 vtable 槽位用反射 WinSDK 元数据取得，并在本进程用 `winrt_probe` 验证：
+`IVisualTreeHelperStatics` 的 `GetChildrenCount` 在槽 11，
+`IApplicationStatics::get_Current` 在槽 6，`IXamlMetadataProvider::GetXamlType`
+在槽 6，`IXamlType::GetMember` 在槽 20 —— 激活成功，错误码符合预期。
+
+注入 explorer 后 `Application::Current()` 返回非空，`GetIids` 列出 14 个接口：
+`IApplication` / `IApplication2` / `IApplication3` / `IApplicationOverrides` /
+`IApplicationOverrides2` / `IXamlMetadataProvider` 及 IInspectable 家族。三个
+Application 接口都没有窗口或根元素访问器，所以视觉树无法从 Application 到达。
+两个未识别 IID 不在 WinRT 元数据里，其中 `B3AB45D8-…` 落在
+`Windows.UI.Xaml.dll` 内部。
+
+实际调用 `GetXamlType(L"SystemTray.IconViewModel")` 时，注入线程在五个进程里
+都完成了 `IXamlMetadataProvider` 的 QI（S_OK），但调用本身再没返回 —— 诊断文件
+停在 QI 那一行。这与 detour 的 CFG 失败叠加，说明内部接口在没有正确初始化
+上下文的外来线程上不可安全调用。
+
+**代价**
+
+- `AppFriendlyName` 仍拿不到；面板继续用 tooltip / EXE stem / UIA 的 Name。
+- 已验证的 IID、槽位与接口转储保留在仓库里，换 Windows 版本时可直接复测。
+
+**验证**
+
+移除该调用后 `./scripts/build.sh --gate` 通过；explorer 存活，遥测仍能读到
+`Application::Current()` 与完整 IID 列表。

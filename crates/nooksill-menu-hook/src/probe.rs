@@ -119,6 +119,10 @@ fn report_application() {
     if value != 0 {
         // SAFETY: `value` is the object the getter just handed out.
         unsafe { dump_iids(value as *mut c_void) };
+        // GetXamlType is deliberately not called here: on build 29708 it never
+        // returns inside the shell and wedges the injected thread. Keeping only
+        // the interface dump leaves the shell untouched while recording enough
+        // to try again on another build.
     }
 }
 
